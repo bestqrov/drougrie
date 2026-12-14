@@ -6,6 +6,8 @@ import { connect, close, col } from '../server/db.js';
 import { createApp } from '../server/app.js';
 import { importCatalogue } from '../scripts/import-catalogue.js';
 import { canInvoice } from '../server/util.js';
+import { toFrench } from '../client/src/i18n/lang.js';
+import { texts } from '../scripts/texts.js';
 import { dirhams } from '../client/src/words.js';
 
 let mongo, server, base, admin, seller;
@@ -339,4 +341,88 @@ test('جرد السنة: من الحركات، وكل سنة وحدها', async 
   const all = client(''); ok(await all('POST', '/login', { username: 'boss', password: 'password1' }));
   assert.deepEqual(v(await get(y, all)), [10000, 0, -3000, 7000, 700]);
   bad(await seller('GET', `/inventory/${y}`), 403);
+});
+
+test('كل نص عربي في الواجهة والخادم له ترجمة فرنسية', () => {
+  const missing = [...texts()].filter(([t]) => [...t].length > 1 && t !== '٠١٢٣٤٥٦٧٨٩' && /[؀-ۿ]/.test(toFrench(t)) ).map(([t, f]) => `${f}: ${t}`);
+  assert.deepEqual(missing, []);
+  assert.equal(toFrench('المخزون غير كافٍ في أكادير: SIL NR (المتوفر 3 حبة)'), 'Stock insuffisant à Agadir : SIL NR (disponible 3 pièce)');
+  assert.equal(toFrench(' بون)'), ' BL)'); assert.equal(toFrench('محمد'), 'محمد');
+});
+
+test('لوحة القيادة: أرقام المدينة فقط، والبائع لا يرى الموردين', async () => {
+  const a = ok(await admin('GET', '/dashboard')), s = ok(await seller('GET', '/dashboard'));
+  assert.equal(a.sales, await col('docs').countDocuments({ type: 'sale', status: 'confirmed', branch: 'marrakech' }));
+  assert.deepEqual([s.sales, s.debt, 'suppliers' in s, 'invoices' in s], [a.sales, a.debt, false, false]);
+  assert.ok(ok(await admin('GET', '/docs?types=sale&status=cancelled')).rows.every((d) => d.status === 'cancelled'));
+});
+
+test('الدوفي والطلبية: بلا أثر، ثم يتحولان إلى بيع بأثمنتهما', async () => {
+  const id = await mk({ qty: 100000, cost: 500 }), c = await party('customer'), other = await party('customer');
+  const l = (q, price) => [{ productId: id, unit: 'حبة', qty: q * 1000, ...(price && { price }) }], doc = async (i) => ok(await admin('GET', `/docs/${i}`));
+  const before = await report(), stock = (await prod(id)).qty;
+  bad(await seller('POST', '/promises', { type: 'quote', lines: l(10, 1500) }), 403); // البائع لا يغير الثمن
+  bad(await admin('POST', '/promises', { type: 'order', lines: l(1) }), 400); // طلبية بلا زبون
+  const q = ok(await admin('POST', '/promises', { type: 'quote', partyId: c, lines: l(10, 1500), discount: 3000, due: '2030-01-01', withTva: true }))._id;
+  const now = await report();
+  assert.deepEqual([now.totals, now.cash, (await prod(id)).qty, await balance(c)], [before.totals, before.cash, stock, 0]);
+  assert.match((await doc(q)).number, /^DV-/);
+  // دوفي ← طلبية، والبائع يحتفظ بالثمن والتخفيض المتفق عليهما
+  bad(await seller('POST', '/promises', { type: 'order', from: q, partyId: other, lines: l(10, 1500) }), 409);
+  const o = ok(await seller('POST', '/promises', { type: 'order', from: q, partyId: c, lines: l(10, 1500), discount: 3000 }))._id;
+  assert.equal((await doc(q)).stage, 'done');
+  bad(await admin('POST', '/promises', { type: 'order', from: q, partyId: c, lines: l(1, 1500) }), 409);
+  bad(await admin('POST', `/docs/${q}/cancel`, { reason: 'x' }), 409);
+  // تسليم على مرتين
+  const s1 = ok(await seller('POST', '/sales', { from: o, partyId: c, paid: 0, lines: l(4, 1500), discount: 1200 }))._id;
+  assert.deepEqual([(await doc(o)).stage, (await doc(o)).lines[0].doneQty, await balance(c)], ['open', 4000, 4800]);
+  bad(await seller('POST', '/sales', { from: o, partyId: c, paid: 0, lines: l(1, 1500), discount: 1200 }), 403);
+  bad(await seller('POST', '/sales', { partyId: c, paid: 0, lines: l(1, 1500) }), 403); // بدون طلبية: الثمن المسجل فقط
+  const s2 = ok(await seller('POST', '/sales', { from: o, partyId: c, paid: 0, lines: l(6, 1500), discount: 1800 }))._id;
+  assert.equal((await doc(o)).stage, 'done'); assert.equal((await prod(id)).qty, stock - 10000);
+  bad(await admin('POST', '/sales', { from: o, partyId: c, paid: 0, lines: l(1, 1500) }), 409);
+  // إلغاء البيع يعيد فتح الطلبية
+  ok(await admin('POST', `/docs/${s2}/cancel`, { reason: 'x' }));
+  assert.deepEqual([(await doc(o)).stage, (await doc(o)).lines[0].doneQty, (await doc(o)).next.length], ['open', 4000, 1]);
+  bad(await seller('POST', `/docs/${s1}/cancel`, { reason: 'x' }), 403);
+  bad(await seller('POST', `/docs/${o}/cancel`, { reason: 'x' }), 409);
+  ok(await admin('POST', `/docs/${s1}/cancel`, { reason: 'x' }));
+  ok(await seller('POST', `/docs/${o}/cancel`, { reason: 'x' })); // البائع يلغي طلبية مدينته
+  assert.deepEqual([(await doc(q)).stage, await balance(c), (await prod(id)).qty], ['open', 0, stock]);
+  ok(await seller('POST', '/sales', { from: q, partyId: c, paid: 0, lines: l(10, 1500), discount: 3000 }));
+  assert.equal(ok(await seller('GET', '/docs?types=quote&stage=open')).rows.length, 0);
+  const aga = client('agadir'); ok(await aga('POST', '/login', { username: 'boss', password: 'password1' }));
+  const far = ok(await aga('POST', '/promises', { type: 'quote', lines: l(1) }))._id;
+  bad(await seller('GET', `/docs/${far}`), 404); bad(await seller('POST', `/docs/${far}/cancel`, { reason: 'x' }), 403); bad(await seller('POST', '/sales', { from: far, paid: 2000, lines: l(1) }), 404);
+  const two = ok(await admin('POST', '/promises', { type: 'order', partyId: c, lines: l(5) }))._id;
+  const r = await Promise.all([1, 2].map(() => admin('POST', '/sales', { from: two, partyId: c, paid: 0, lines: l(5) })));
+  assert.deepEqual(r.map((x) => x.status).sort(), [200, 409]); // لا تسليم مرتين
+});
+
+test('التسبيق: يدخل الصندوق، يُخصم من البون، ويعود بالإلغاء', async () => {
+  const id = await mk({ qty: 100000, cost: 500 }), c = await party('customer'), l = (q) => [{ productId: id, unit: 'حبة', qty: q * 1000 }];
+  const doc = async (i) => ok(await admin('GET', `/docs/${i}`)), cash = async () => (await report()).cash, start = await cash(), sales = (await report()).totals.sales;
+  bad(await admin('POST', '/promises', { type: 'quote', partyId: c, lines: l(1), advance: 100 }), 400);
+  bad(await admin('POST', '/promises', { type: 'order', partyId: c, lines: l(10), advance: 20001 }), 400);
+  const o = ok(await seller('POST', '/promises', { type: 'order', partyId: c, lines: l(10), advance: 5000 }))._id; // 200 درهم، 50 تسبيق
+  assert.deepEqual([await cash(), await balance(c), (await report()).totals.sales], [start + 5000, -5000, sales]); // ليس بيعًا بعد
+  ok(await seller('POST', `/docs/${o}/advance`, { amount: 3000, account: 'cash' }));
+  bad(await seller('POST', `/docs/${o}/advance`, { amount: 12001, account: 'cash' }), 400);
+  const [r1, r2] = (await doc(o)).deposits;
+  bad(await admin('POST', `/docs/${o}/cancel`, { reason: 'x' }), 409);
+  bad(await seller('POST', `/docs/${r1._id}/cancel`, { reason: 'x' }), 403);
+  // تسليم 3 (60 درهمًا) كلها من التسبيق، ثم الباقي
+  bad(await seller('POST', '/sales', { from: o, partyId: c, paid: 1, advance: 6000, lines: l(3) }), 400);
+  const s1 = ok(await seller('POST', '/sales', { from: o, partyId: c, paid: 0, advance: 6000, lines: l(3) }))._id;
+  assert.equal(await balance(c), -2000);
+  bad(await seller('POST', '/sales', { from: o, partyId: c, paid: 0, advance: 2001, lines: l(7) }), 400); // لم يبق إلا 20
+  bad(await seller('POST', '/sales', { partyId: c, paid: 0, advance: 1, lines: l(1) }), 400);
+  bad(await admin('POST', `/docs/${r1._id}/cancel`, { reason: 'x' }), 409);
+  const s2 = ok(await seller('POST', '/sales', { from: o, partyId: c, paid: 12000, advance: 2000, lines: l(7) }))._id;
+  assert.deepEqual([await balance(c), await cash(), (await doc(o)).stage, (await doc(o)).advanceUsed], [0, start + 20000, 'done', 8000]);
+  for (const s of [s2, s1]) ok(await admin('POST', `/docs/${s}/cancel`, { reason: 'x' }));
+  assert.deepEqual([await balance(c), await cash(), (await doc(o)).advanceUsed], [-8000, start + 8000, 0]);
+  for (const r of [r1, r2]) ok(await admin('POST', `/docs/${r._id}/cancel`, { reason: 'x' }));
+  assert.deepEqual([await balance(c), await cash(), (await doc(o)).advance], [0, start, 0]);
+  ok(await admin('POST', `/docs/${o}/cancel`, { reason: 'x' }));
 });

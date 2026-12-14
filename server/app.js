@@ -10,7 +10,7 @@ import { AppError, fail, int, str, oid, oneOf, TZ, stockOf, canInvoice, yearOf, 
 const body = (req) => (req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {});
 const pick = (o, keys) => Object.fromEntries(keys.map((k) => [k, o[k]]));
 const isAdmin = (req) => req.user.role === 'admin';
-const SALE_TYPES = ['sale', 'sale_return', 'payment_in'];
+const SALE_TYPES = ['sale', 'sale_return', 'payment_in', 'quote', 'order'];
 
 // التكلفة والربح لا تصل أبدًا إلى متصفح البائع
 // البائع يرى مخزون مدينته فقط؛ المدير يرى المدينة المختارة أو المجموع، مع كمية كل مدينة.
@@ -88,12 +88,12 @@ export function createApp() {
   // رابط الفاتورة الذي يُرسل للزبون عبر واتساب
   api.get('/public/invoice/:token', async (req, res) => {
     if (!/^[0-9a-f]{32}$/.test(req.params.token)) fail('الفاتورة غير موجودة', 404);
-    const d = await col('docs').findOne({ token: req.params.token, type: { $in: ['sale', 'invoice'] } });
+    const d = await col('docs').findOne({ token: req.params.token, type: { $in: ['sale', 'invoice', 'quote', 'order'] } });
     if (!d) fail('الفاتورة غير موجودة', 404);
     res.json({
       branches: BRANCHES,
       shop: pick(await col('settings').findOne({ _id: 'shop' }), ['name', 'phone', 'address', 'ice', 'taxId', 'rc', 'patente', 'footer']),
-      doc: { ...pick(d, ['type', 'number', 'status', 'at', 'subtotal', 'discount', 'total', 'paid', 'account', 'branch', 'year', 'ht', 'rate', 'tva']), sales: d.sales?.map((s) => pick(s, ['number', 'at'])), party: d.party && pick(d.party, ['name', 'ice', 'address']), user: {}, lines: d.lines.map((l) => pick(l, ['bl', 'ref', 'name', 'unit', 'qty', 'price', 'total'])) },
+      doc: { ...pick(d, ['type', 'number', 'status', 'at', 'subtotal', 'discount', 'total', 'paid', 'account', 'branch', 'year', 'ht', 'rate', 'tva', 'due', 'withTva', 'advance']), sales: d.sales?.map((s) => pick(s, ['number', 'at'])), party: d.party && pick(d.party, ['name', 'ice', 'address']), user: {}, lines: d.lines.map((l) => pick(l, ['bl', 'ref', 'name', 'unit', 'qty', 'price', 'total'])) },
     });
   });
 
@@ -108,6 +108,8 @@ export function createApp() {
 
   // ---- العمليات ----
   api.post('/sales', op((c, b) => L.sale(c, b)));
+  api.post('/promises', op((c, b) => L.promise(c, b)));
+  api.post('/docs/:id/advance', op((c, b, q) => L.advance(c, q.params.id, b)));
   api.post('/payments', op((c, b) => L.payment(c, b)));
   api.post('/invoices', admin, op((c, b) => L.invoice(c, b)));
   api.post('/purchases', admin, op((c, b) => L.purchase(c, b)));
@@ -116,13 +118,13 @@ export function createApp() {
   api.post('/stock/transfer', admin, op((c, b) => L.transferStock(c, b)));
   api.post('/cash/close', admin, op((c, b) => L.closeCash(c, b)));
   api.post('/docs/:id/return', admin, op((c, b, q) => L.returnDoc(c, q.params.id, b)));
-  api.post('/docs/:id/cancel', admin, op((c, b, q) => L.cancelDoc(c, q.params.id, b)));
+  api.post('/docs/:id/cancel', op((c, b, q) => L.cancelDoc(c, q.params.id, b)));
 
   api.get('/docs', async (req, res) => {
     let types = String(req.query.types ?? '').split(',').filter(Boolean);
     if (!isAdmin(req)) types = types.filter((t) => SALE_TYPES.includes(t));
     if (!types.length) fail('ليست لديك صلاحية', 403);
-    const q = { type: { $in: types }, ...dates(req.query) };
+    const q = { type: { $in: types }, ...dates(req.query), ...(req.query.status && { status: oneOf(req.query.status, ['confirmed', 'cancelled'], 'الحالة') }), ...(req.query.stage && { stage: oneOf(req.query.stage, ['open', 'done'], 'الحالة') }) };
     const s = String(req.query.q ?? '').trim().slice(0, 80).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     if (req.branch) q.$and = [{ $or: [{ branch: req.branch }, { toBranch: req.branch }, { 'lines.branch': req.branch }] }];
     if (s) q.$or = [{ number: { $regex: s, $options: 'i' } }, { 'party.name': { $regex: s, $options: 'i' } }, { note: { $regex: s, $options: 'i' } }];
@@ -221,6 +223,18 @@ export function createApp() {
   });
 
   // ---- الصندوق والتقارير ----
+  api.get('/dashboard', async (req, res) => {
+    const b = inBranch(req), docs = (type, o = {}) => ({ type, status: 'confirmed', ...b, ...o }), count = (c, q) => col(c).countDocuments(q);
+    const year = { $expr: { $eq: [{ $dateToString: { date: '$at', format: '%Y', timezone: TZ } }, yearOf(new Date())] } };
+    const [customers, products, sales, quotes, orders, [debts], [today], last, suppliers, purchases, invoices] = await Promise.all([
+      count('parties', { kind: 'customer', active: true, ...b }), count('products', { active: true }), count('docs', docs('sale')), count('docs', docs('quote', { stage: 'open' })), count('docs', docs('order', { stage: 'open' })),
+      col('parties').aggregate([{ $match: { kind: 'customer', balance: { $gt: 0 }, ...b } }, { $group: { _id: null, count: { $sum: 1 }, total: { $sum: '$balance' } } }]).toArray(),
+      col('docs').aggregate([{ $match: docs('sale', dates(req.query)) }, { $group: { _id: null, count: { $sum: 1 }, total: { $sum: '$total' } } }]).toArray(),
+      col('docs').findOne(docs('sale'), { sort: { at: -1, _id: -1 }, projection: { number: 1, total: 1, at: 1, 'party.name': 1 } }),
+      ...(isAdmin(req) ? [count('parties', { kind: 'supplier', active: true }), count('docs', docs('purchase')), count('docs', docs('invoice', year))] : []),
+    ]);
+    res.json({ customers, products, sales, quotes, orders, debtors: debts?.count ?? 0, debt: debts?.total ?? 0, today: { count: today?.count ?? 0, total: today?.total ?? 0 }, last: last && { _id: last._id, number: last.number, total: last.total, at: last.at, name: last.party?.name }, suppliers, purchases, invoices });
+  });
   const balances = (rows, branch) => {
     const sum = (a) => rows.filter((r) => (branch ? r._id === `${branch}:${a}` : r._id.endsWith(`:${a}`))).reduce((s, r) => s + r.balance, 0);
     return { cash: sum('cash'), bank: sum('bank') };

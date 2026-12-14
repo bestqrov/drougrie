@@ -1,5 +1,6 @@
 import { Fragment, useState } from 'react';
 import { api, useApp, useLoad, useSubmit, Money, Qty, Icon, Modal, Field, NumInput, Select, Account, Choice, City, CityGate, Page, State, Period, range, cents, milli, plain, date, dateTime, money, More, TYPE, UNITS, CATEGORIES } from './lib.jsx';
+import { tr } from './i18n/lang.js';
 import { print } from './docs.jsx';
 import { Donut, Gauge, Ring, Trend, ratio, series } from './charts.jsx';
 
@@ -31,9 +32,9 @@ function Report({ r, rows, title }) {
     </div>
     <div className="rings">
       <Donut title="توزيع المصاريف" rows={r.cats} empty="لا توجد مصاريف في هذه الفترة" />
-      <Ring title="المصاريف من الربح" value={ratio(t.expense, gross)} color="#d5524f"><Money v={t.expense} /> من <Money v={gross} /></Ring>
-      <Ring title="تحصيل الكريدي من الدخل" value={ratio(r.flows.collected, r.flows.in)} color="#17a56b"><Money v={r.flows.collected} /> من <Money v={r.flows.in} /></Ring>
-      <Ring title="الصندوق من السيولة" value={ratio(r.cash, r.cash + r.bank)} color="#d99a1c"><Money v={r.cash} /> من <Money v={r.cash + r.bank} /></Ring>
+      <Ring title="المصاريف من الربح" value={ratio(t.expense, gross)} color="#d5524f"><Money v={t.expense} /> من أصل <Money v={gross} /></Ring>
+      <Ring title="تحصيل الكريدي من الدخل" value={ratio(r.flows.collected, r.flows.in)} color="#17a56b"><Money v={r.flows.collected} /> من أصل <Money v={r.flows.in} /></Ring>
+      <Ring title="الصندوق من السيولة" value={ratio(r.cash, r.cash + r.bank)} color="#d99a1c"><Money v={r.cash} /> من أصل <Money v={r.cash + r.bank} /></Ring>
     </div>
     <div className="cols">
       <section className="card"><h2>النتيجة المالية للفترة</h2><dl>
@@ -53,7 +54,7 @@ export function Products() {
   const { admin, branch, branches } = useApp();
   const q = useLoad('/products');
   const [text, setText] = useState(''), [show, setShow] = useState('active'), [modal, setModal] = useState(null);
-  const rows = (q.data ?? []).filter((p) => (show === 'off' ? !p.active : p.active && (show !== 'low' || p.low)) && `${p.name} ${p.ref ?? ''} ${p.category}`.toLowerCase().includes(text.trim().toLowerCase()));
+  const rows = (q.data ?? []).filter((p) => (show === 'off' ? !p.active : p.active && (show !== 'low' || p.low)) && `${p.name} ${p.ref ?? ''} ${p.category} ${tr(p.category)}`.toLowerCase().includes(text.trim().toLowerCase()));
   const close = (saved) => { setModal(null); if (saved) q.reload(); };
   return <Page title="المنتجات" sub="الأثمنة والكميات المتوفرة والجرد" actions={admin && <><button disabled={!q.data?.length} onClick={() => setModal({ k: 'move' })}><Icon n="truck" />نقل بين المدن</button><button className="primary" onClick={() => setModal({ k: 'edit' })}><Icon n="plus" />منتج جديد</button></>}>
     <div className="filters"><input type="search" placeholder="الاسم أو المرجع أو الصنف" aria-label="بحث" value={text} onChange={(e) => setText(e.target.value)} /><div className="seg">{[['active', 'الكل'], ['low', 'مخزون منخفض'], ['off', 'معطلة']].map(([k, t]) => <button key={k} aria-pressed={show === k} onClick={() => setShow(k)}>{t}</button>)}</div></div>
@@ -127,9 +128,9 @@ function Moves({ p, onClose }) {
 }
 
 // ---------- الزبائن والموردون ----------
-export function Parties({ kind }) {
+export function Parties({ kind, start }) {
   const customer = kind === 'customer', q = useLoad(`/parties?kind=${kind}`);
-  const [text, setText] = useState(''), [debt, setDebt] = useState(false), [add, setAdd] = useState(false);
+  const [text, setText] = useState(''), [debt, setDebt] = useState(start === 'debt'), [add, setAdd] = useState(start === 'new');
   const rows = (q.data ?? []).filter((p) => (!debt || p.balance > 0) && `${p.name} ${p.phone}`.toLowerCase().includes(text.trim().toLowerCase())).sort((a, b) => b.balance - a.balance);
   const total = (q.data ?? []).reduce((s, p) => s + Math.max(0, p.balance), 0);
   return <Page title={customer ? 'الزبائن' : 'الموردون'} sub={customer ? 'حسابات الزبائن والديون المتبقية عليهم' : 'حسابات الموردين وما يجب أداؤه لهم'} actions={<button className="primary" onClick={() => setAdd(true)}><Icon n="plus" />{customer ? 'زبون جديد' : 'مورد جديد'}</button>}>
@@ -160,7 +161,7 @@ export function PartyPage({ id }) {
   return <State q={q}>{p && <>
     <div className="head noprint"><button className="icon" onClick={() => history.back()} aria-label="رجوع"><Icon n="back" /></button><h1>{p.name}</h1><div className="actions">{p.balance > 0 && (customer || admin) && <button className="primary" onClick={() => setModal('pay')}>{customer ? 'تسجيل أداء' : 'أداء للمورد'}</button>}{customer && admin && <a className="btn" href={`#/invoice/${p._id}`}><Icon n="list" />فاتورة من البونات</a>}<button onClick={() => print('a4')}><Icon n="print" />كشف حساب</button>{admin && <button onClick={() => setModal('edit')}>تعديل</button>}</div></div>
     <h2 className="onlyprint">{shop.name} — كشف حساب {p.name} — <bdi dir="ltr">{date(new Date())}</bdi></h2>
-    <div className="card balance"><div><span>{p.balance < 0 ? (customer ? 'رصيد لصالح الزبون' : 'رصيد لصالحنا') : 'الدين المتبقي'}</span><Money v={Math.abs(p.balance)} /></div><p className="muted">{[branches[p.branch], p.phone, p.address, p.creditLimit ? `سقف الكريدي ${money(p.creditLimit)} درهم` : ''].filter(Boolean).join(' · ')}</p></div>
+    <div className="card balance"><div><span>{p.balance < 0 ? (customer ? 'رصيد لصالح الزبون' : 'رصيد لصالحنا') : 'الدين المتبقي'}</span><Money v={Math.abs(p.balance)} /></div><p className="muted">{[branches[p.branch], p.phone, p.address, p.creditLimit ? `سقف الكريدي ${money(p.creditLimit)} درهم` : ''].filter(Boolean).map(tr).join(' · ')}</p></div>
     {q.data.moves.length ? <div className="card table"><table><thead><tr><th>التاريخ</th><th>العملية</th><th className="end">دين</th><th className="end">أداء</th><th className="end">الرصيد</th></tr></thead><tbody>{[...q.data.moves].reverse().map((m) => <tr key={m._id}><td><bdi dir="ltr">{date(m.at)}</bdi></td><td>{TYPE[m.kind]} {m.docId && (customer && !admin && ['cancel', 'invoice'].includes(m.kind) ? <bdi dir="ltr">{m.number}</bdi> : <a href={`#/doc/${m.docId}`}><bdi dir="ltr">{m.number}</bdi></a>)}</td><td className="end">{m.amount > 0 && <Money v={m.amount} cur={false} />}</td><td className="end">{m.amount < 0 && <Money v={-m.amount} cur={false} />}</td><td className="end"><Money v={m.after} cur={false} /></td></tr>)}</tbody></table></div> : <div className="state">لا توجد عمليات بالكريدي على هذا الحساب</div>}
     {modal === 'pay' && <PayDebt p={p} onClose={() => setModal('')} onDone={done} />}{modal === 'edit' && <PartyForm p={p} kind={p.kind} onClose={() => setModal('')} onSaved={done} />}
   </>}</State>;
@@ -235,7 +236,7 @@ function Users() {
       <Choice icon="shield" label="الصلاحية" hint={f.role === 'seller' ? 'لا يرى الأرباح والتكلفة' : 'يرى ويعدل كل شيء'} value={f.role} onChange={(role) => set({ ...f, role })} options={[['seller', 'بائع'], ['admin', 'مدير']]} />{f.role === 'seller' && <Choice icon="pin" label="المدينة" hint="لا يرى البائع غيرها" value={f.branch} onChange={(b) => set({ ...f, branch: b })} options={Object.entries(branches)} />}{f._id && <label className="check"><input type="checkbox" checked={f.active} onChange={(e) => set({ ...f, active: e.target.checked })} />الحساب مفعل</label>}<button className="primary big" disabled={busy || (f.role === 'seller' && !f.branch)}>حفظ</button></form></Modal>}</State>;
 }
 const LABEL = { name: 'الاسم', ref: 'المرجع', category: 'الصنف', baseUnit: 'الوحدة', units: 'الوحدات', price: 'الثمن', minStock: 'حد التنبيه', active: 'مفعل', phone: 'الهاتف', address: 'العنوان', ice: 'ICE', taxId: 'IF', rc: 'RC', patente: 'Patente', creditLimit: 'سقف الكريدي', footer: 'نص الفاتورة', maxDiscount: 'أقصى تخفيض', role: 'الصلاحية', branch: 'المدينة' };
-const showValue = (k, v) => (['price', 'creditLimit'].includes(k) ? money(v) : k === 'minStock' ? v / 1000 : k === 'units' ? v.map((u) => `${u.name}=${u.factor / 1000} (${money(u.price)})`).join('، ') || 'لا شيء' : typeof v === 'boolean' ? (v ? 'نعم' : 'لا') : k === 'role' ? (v === 'admin' ? 'مدير' : 'بائع') : v || 'فارغ');
+const showValue = (k, v) => (['price', 'creditLimit'].includes(k) ? money(v) : k === 'minStock' ? v / 1000 : k === 'units' ? v.map((u) => `${u.name}=${u.factor / 1000} (${money(u.price)})`).map(tr).join(' / ') || 'لا شيء' : typeof v === 'boolean' ? (v ? 'نعم' : 'لا') : k === 'role' ? (v === 'admin' ? 'مدير' : 'بائع') : v || 'فارغ');
 function Audit() {
   const { branches } = useApp(), show = (k, v) => (k === 'branch' ? branches[v] ?? 'كل المدن' : showValue(k, v));
   const [page, setPage] = useState(0), q = useLoad(`/audit?page=${page}`);

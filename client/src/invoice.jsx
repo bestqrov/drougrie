@@ -48,7 +48,7 @@ export function Inventory() {
   const now = String(yearOf(new Date())), end = year === now ? 'الآن' : 'آخر السنة', place = branch ? branches[branch] : 'كل المدن';
   const cats = d ? Object.entries(d.rows.reduce((o, r) => { (o[r.category || 'بدون صنف'] ??= []).push(r); return o; }, {})) : [];
   return <Page title="جرد السنة" sub="كل سنة وحدها: ما كان في أولها، ما دخل، ما خرج، وما بقي" actions={<button disabled={!d?.rows.length} onClick={() => print('a4', `inventaire-${year}`)}><Icon n="print" />A4 / PDF</button>}>
-    <div className="filters"><div className="seg">{(d?.years ?? [year]).map((y) => <button key={y} aria-pressed={y === year} onClick={() => setYear(y)}>{y}</button>)}</div>{d && <span className="grow">قيمة المخزون {end}: <b><Money v={d.rows.reduce((s, r) => s + r.value, 0)} /></b></span>}</div>
+    <div className="filters"><div className="seg">{(d?.years ?? [year]).map((y) => <button key={y} aria-pressed={y === year} onClick={() => setYear(y)}>{y}</button>)}</div>{d && <span className="grow">قيمة المخزون — {end}: <b><Money v={d.rows.reduce((s, r) => s + r.value, 0)} /></b></span>}</div>
     <h2 className="onlyprint">{shop.name} — جرد {year} — {place} — <bdi dir="ltr">{date(new Date())}</bdi></h2>
     <State q={q} empty={d && !d.rows.length && 'لا توجد حركات مخزون في هذه السنة'}>
       <div className="card table yearly"><table><thead><tr><th>المنتج</th><th className="end">أول السنة</th><th className="end">دخل</th><th className="end">خرج</th><th className="end">{end}</th><th className="end">القيمة بالتكلفة</th></tr></thead>

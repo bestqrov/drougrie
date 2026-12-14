@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { lang } from './i18n/lang.js';
 import { Money, money, date } from './lib.jsx';
 
 // ألوان البيانات ثابتة ولا تتبع لون الواجهة، حتى يبقى لكل سلسلة نفس اللون دائمًا.
@@ -66,6 +67,6 @@ export function Trend({ rows, title }) {
       {LINES.map(([k, , c]) => <g key={k} stroke={c} fill={c}><path d={rows.map((d, i) => `${i ? 'L' : 'M'}${x(i)} ${y(d[k])}`).join('')} fill="none" strokeWidth="2" />{rows.map((d, i) => (rows.length <= 31 || hover === i) && <circle key={d.id} cx={x(i)} cy={y(d[k])} r={hover === i ? 6 : 4.5} stroke="#fff" strokeWidth="1.5" />)}</g>)}
       {rows.map((d, i) => <rect key={d.id} x={L + step * i} y="0" width={step} height={H} fill="transparent" onPointerEnter={() => setHover(i)} onPointerDown={() => setHover(i)} />)}
     </svg>
-    {h && <div className="tip" dir="rtl" style={{ left: `${Math.min(84, Math.max(16, (x(hover) / W) * 100))}%` }}><b><bdi dir="ltr">{h.label}</bdi></b><span>المبيعات <bdi dir="ltr">{money(h.sales)}</bdi></span>{LINES.map(([k, t, c]) => <span key={k}><i style={{ background: c }} />{t} <bdi dir="ltr">{money(h[k])}</bdi></span>)}</div>}</div>
+    {h && <div className="tip" dir={lang === 'ar' ? 'rtl' : 'ltr'} style={{ left: `${Math.min(84, Math.max(16, (x(hover) / W) * 100))}%` }}><b><bdi dir="ltr">{h.label}</bdi></b><span>المبيعات <bdi dir="ltr">{money(h.sales)}</bdi></span>{LINES.map(([k, t, c]) => <span key={k}><i style={{ background: c }} />{t} <bdi dir="ltr">{money(h[k])}</bdi></span>)}</div>}</div>
   </section>;
 }

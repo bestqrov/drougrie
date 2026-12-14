@@ -6,7 +6,7 @@ import { fail, int, str, oid, oneOf, mulDiv, netTotals, yearOf, stockOf, canInvo
 export const WHOLE_UNITS = ['حبة', 'صندوق', 'كيس', 'علبة', 'لفة'];
 export const UNITS = [...WHOLE_UNITS, 'متر', 'كيلو', 'لتر'];
 export const EXPENSES = ['الكراء', 'الكهرباء', 'الماء', 'النقل', 'الأجور', 'الصيانة', 'أخرى'];
-const PREFIX = { sale: 'BL', sale_return: 'RV', purchase: 'FA', purchase_return: 'RA', payment_in: 'RC', payment_out: 'PF', expense: 'DP', cash_in: 'DE', cash_out: 'RT', transfer: 'TR', stock_transfer: 'TS', adjust: 'INV', closing: 'CL', cancel: 'AN', invoice: 'FAC' };
+const PREFIX = { sale: 'BL', sale_return: 'RV', purchase: 'FA', purchase_return: 'RA', payment_in: 'RC', payment_out: 'PF', expense: 'DP', cash_in: 'DE', cash_out: 'RT', transfer: 'TR', stock_transfer: 'TS', adjust: 'INV', closing: 'CL', cancel: 'AN', invoice: 'FAC', quote: 'DV', order: 'CM' };
 const ACCOUNTS = ['cash', 'bank'];
 const dh = (c) => (c / 100).toFixed(2);
 
@@ -98,27 +98,116 @@ function totals(lines, input) {
   return { subtotal, discount, total, paid, account: oneOf(input.account ?? 'cash', ACCOUNTS, 'طريقة الأداء'), note: str(input.note, 'الملاحظة', { max: 500 }) };
 }
 
+// ---- الدوفي والطلبية: وعد بالبيع، دون أي أثر على المخزون أو الدين أو الصندوق ----
+const lineKey = (l) => `${l.productId}:${l.unit}`;
+async function openSource(ctx, id, branch, types) {
+  const d = await col('docs').findOne({ _id: oid(id), type: { $in: types }, branch }, { session: ctx.session });
+  if (!d) fail('العملية غير موجودة', 404);
+  if (d.status !== 'confirmed') fail('العملية ملغاة', 409);
+  if (d.stage !== 'open') fail(`تم تحويل ${d.number} من قبل`, 409);
+  return d;
+}
+function checkParty(src, party) {
+  if (src?.party && !src.party._id.equals(party?._id)) fail(`${src.number} مسجل باسم زبون آخر: ${src.party.name}`, 409);
+}
+// الدوفي يُغلق بأول تحويل؛ الطلبية تُغلق عندما تُسلَّم كل كمياتها.
+async function useSource(ctx, src, doc) {
+  const used = [], need = new Map();
+  for (const l of doc.lines) need.set(lineKey(l), (need.get(lineKey(l)) ?? 0) + l.qty);
+  src.lines.forEach((l, index) => {
+    const qty = Math.min(need.get(lineKey(l)) ?? 0, l.qty - l.doneQty);
+    if (qty > 0) { l.doneQty += qty; need.set(lineKey(l), need.get(lineKey(l)) - qty); used.push({ index, qty }); }
+  });
+  if (!used.length) fail(`لا توجد في هذه العملية أي سلعة من ${src.number}`, 409);
+  const stage = src.type === 'quote' || src.lines.every((l) => l.doneQty >= l.qty) ? 'done' : 'open';
+  await col('docs').updateOne({ _id: src._id }, { $set: { lines: src.lines, stage }, $push: { next: { _id: doc._id, number: doc.number } }, ...(doc.advance && { $inc: { advanceUsed: doc.advance } }) }, { session: ctx.session });
+  await col('docs').updateOne({ _id: doc._id }, { $set: { source: { _id: src._id, number: src.number, used } } }, { session: ctx.session });
+}
+async function releaseSource(ctx, doc) {
+  const src = doc.source && await col('docs').findOne({ _id: doc.source._id }, { session: ctx.session });
+  if (!src) return;
+  for (const { index, qty } of doc.source.used) src.lines[index].doneQty -= qty;
+  await col('docs').updateOne({ _id: src._id }, { $set: { lines: src.lines, stage: 'open' }, $pull: { next: { _id: doc._id } }, ...(doc.advance && { $inc: { advanceUsed: -doc.advance } }) }, { session: ctx.session });
+}
+// التسبيق: مال يدخل الصندوق الآن ويُسجَّل لصالح الزبون، ثم يُخصم من أول بون للطلبية.
+const orderNet = (d) => d.total + (d.withTva ? mulDiv(d.total, TVA, 100) : 0);
+async function payAdvance(ctx, order, amount, account) {
+  if (order.advance + amount > orderNet(order)) fail(`التسبيق أكبر من الباقي في الطلبية (${dh(orderNet(order) - order.advance)} درهم)`);
+  const party = await getParty(ctx, String(order.party._id), 'customer', order.branch);
+  const doc = await createDoc(ctx, 'payment_in', { branch: order.branch, party: partyRef(party), total: amount, paid: amount, account: oneOf(account ?? 'cash', ACCOUNTS, 'طريقة الأداء'), note: `تسبيق على ${order.number}`, deposit: { _id: order._id, number: order.number }, balanceAfter: party.balance - amount });
+  await col('docs').updateOne({ _id: order._id }, { $inc: { advance: amount }, $push: { deposits: { _id: doc._id, number: doc.number, amount } } }, { session: ctx.session });
+  await moveCash(ctx, doc, doc.account, amount);
+  await moveParty(ctx, doc, party._id, -amount);
+  await audit(ctx, 'تسبيق', `${doc.number} — ${order.number} — ${dh(amount)} درهم`);
+  return doc;
+}
+export async function advance(ctx, id, input) {
+  const order = await openSource(ctx, id, ctx.role === 'admin' ? { $in: BRANCH_IDS } : branchOf(ctx), ['order']);
+  const doc = await payAdvance(ctx, order, int(input.amount, 'المبلغ', 1), input.account);
+  return { _id: doc._id, number: doc.number };
+}
+
+// البائع ملزم بالثمن المسجل، أو بالثمن الموجود في الدوفي أو الطلبية
+const pricing = (admin, src) => (l, u, p) => {
+  const agreed = src?.lines.filter((x) => lineKey(x) === `${p._id}:${u.name}`).map((x) => x.price) ?? [];
+  const price = l.price === undefined ? agreed[0] ?? u.price : int(l.price, 'الثمن');
+  if (!admin && price !== u.price && !agreed.includes(price)) fail('تغير الثمن المسجل أو ليست لديك صلاحية تعديله. حدّث الصفحة.', 403);
+  return price;
+};
+async function checkDiscount(ctx, t, src) {
+  if (ctx.role === 'admin' || !t.discount) return;
+  const { maxDiscount } = await col('settings').findOne({ _id: 'shop' }, { session: ctx.session });
+  const agreed = src && BigInt(t.discount) * BigInt(src.subtotal) <= BigInt(t.subtotal) * BigInt(src.discount);
+  if (t.discount * 100 > t.subtotal * maxDiscount && !agreed) fail(`أقصى تخفيض مسموح للبائع هو ${maxDiscount}%`, 403);
+}
+export async function promise(ctx, input) {
+  const type = oneOf(input.type, ['quote', 'order'], 'النوع'), branch = branchOf(ctx, input);
+  const src = input.from ? await openSource(ctx, input.from, branch, type === 'order' ? ['quote'] : []) : null;
+  const lines = await readLines(ctx, input.lines, pricing(ctx.role === 'admin', src));
+  const { subtotal, discount, total, note } = totals(lines, { ...input, paid: 0 });
+  await checkDiscount(ctx, { subtotal, discount }, src);
+  const party = input.partyId ? await getParty(ctx, input.partyId, 'customer', branch) : null;
+  if (type === 'order' && !party) fail('اختر الزبون لتسجيل الطلبية');
+  if (party && !party.active) fail('حساب الزبون معطل', 409);
+  checkParty(src, party);
+  const due = str(input.due, 'التاريخ', { max: 10 });
+  if (due && (!/^\d{4}-\d{2}-\d{2}$/.test(due) || isNaN(new Date(due)))) fail('تاريخ غير صحيح');
+  lines.forEach((l) => { l.doneQty = 0; });
+  const doc = await createDoc(ctx, type, { branch, party: partyRef(party), lines, subtotal, discount, total, paid: 0, note, due, withTva: input.withTva === true, stage: 'open', next: [], advance: 0, advanceUsed: 0, deposits: [], token: randomBytes(16).toString('hex') });
+  if (src) await useSource(ctx, src, doc);
+  const paid = int(input.advance ?? 0, 'التسبيق');
+  if (paid && type !== 'order') fail('التسبيق خاص بالطلبيات');
+  if (paid) await payAdvance(ctx, doc, paid, input.account);
+  await audit(ctx, type === 'quote' ? 'دوفي' : 'طلبية', `${doc.number} — ${dh(total)} درهم`);
+  return { _id: doc._id, number: doc.number };
+}
+async function cancelPromise(ctx, o, reason) {
+  if (o.stage === 'done' || o.next.length) fail(`تم تحويل ${o.number} من قبل. ألغِ ${o.next[0]?.number ?? ''} أولًا.`, 409);
+  if (o.advance) fail(`لهذه الطلبية تسبيق. يجب أن يلغي المدير الوصل ${o.deposits[0].number} أولًا ليرجع المال إلى الزبون.`, 409);
+  await col('docs').updateOne({ _id: o._id }, { $set: { status: 'cancelled', cancelledBy: { reason, user: ctx.user, at: ctx.at } } }, { session: ctx.session });
+  await releaseSource(ctx, o);
+  await audit(ctx, 'إلغاء', `${o.number} — السبب: ${reason}`);
+  return { _id: o._id, number: o.number };
+}
+
 export async function sale(ctx, input) {
   const admin = ctx.role === 'admin', branch = branchOf(ctx, input);
-  // البائع ملزم بالثمن المسجل؛ المدير وحده يغيره
-  const lines = await readLines(ctx, input.lines, (l, u) => {
-    const price = l.price === undefined ? u.price : int(l.price, 'الثمن');
-    if (!admin && price !== u.price) fail('تغير الثمن المسجل أو ليست لديك صلاحية تعديله. حدّث الصفحة.', 403);
-    return price;
-  });
+  const src = input.from ? await openSource(ctx, input.from, branch, ['quote', 'order']) : null;
+  const lines = await readLines(ctx, input.lines, pricing(admin, src));
   const t = totals(lines, input);
-  if (!admin) {
-    const { maxDiscount } = await col('settings').findOne({ _id: 'shop' }, { session: ctx.session });
-    if (t.discount * 100 > t.subtotal * maxDiscount) fail(`أقصى تخفيض مسموح للبائع هو ${maxDiscount}%`, 403);
-  }
+  await checkDiscount(ctx, t, src);
+  const used = int(input.advance ?? 0, 'التسبيق', 0, (src?.advance ?? 0) - (src?.advanceUsed ?? 0));
+  if (used + t.paid > t.total) fail('المبلغ المؤدى أكبر من مجموع الفاتورة');
   const due = t.total - t.paid;
   const party = input.partyId ? await getParty(ctx, input.partyId, 'customer', branch) : null;
+  checkParty(src, party);
   if (due && !party) fail('اختر الزبون لتسجيل البيع بالكريدي');
   if (party && !party.active) fail('حساب الزبون معطل', 409);
   if (due && party.creditLimit && party.balance + due > party.creditLimit) fail(`تجاوز سقف الكريدي للزبون (${dh(party.creditLimit)} درهم، دينه الحالي ${dh(party.balance)})`, 409);
   const moves = [];
   for (const l of lines) { const m = await moveStock(ctx, branch, l.productId, -l.baseQty); l.cost = -m.value; moves.push(m); }
-  const doc = await createDoc(ctx, 'sale', { branch, party: partyRef(party), lines, ...t, balanceAfter: party ? party.balance + due : 0, token: randomBytes(16).toString('hex'), r: { sales: t.total, cost: lines.reduce((s, l) => s + l.cost, 0) } });
+  const doc = await createDoc(ctx, 'sale', { branch, party: partyRef(party), lines, ...t, advance: used, balanceAfter: party ? party.balance + due : 0, token: randomBytes(16).toString('hex'), r: { sales: t.total, cost: lines.reduce((s, l) => s + l.cost, 0) } });
+  if (src) await useSource(ctx, src, doc);
   await saveStock(ctx, doc, moves);
   await moveCash(ctx, doc, t.account, t.paid);
   if (party) await moveParty(ctx, doc, party._id, due);
@@ -191,10 +280,18 @@ export async function cancelDoc(ctx, id, input) {
   const reason = str(input.reason, 'سبب الإلغاء', { required: true, max: 500 });
   const o = await col('docs').findOne({ _id: oid(id) }, { session: ctx.session });
   if (!o) fail('العملية غير موجودة', 404);
-  if (!['sale', 'purchase', 'payment_in', 'payment_out', 'expense', 'invoice'].includes(o.type)) fail('هذا النوع من العمليات لا يمكن إلغاؤه');
+  const promised = ['quote', 'order'].includes(o.type);
+  if (ctx.role !== 'admin' && (!promised || o.branch !== ctx.branch)) fail('هذه العملية خاصة بالمدير', 403);
+  if (!promised && !['sale', 'purchase', 'payment_in', 'payment_out', 'expense', 'invoice'].includes(o.type)) fail('هذا النوع من العمليات لا يمكن إلغاؤه');
   if (o.status !== 'confirmed') fail('العملية ملغاة من قبل', 409);
+  if (promised) return cancelPromise(ctx, o, reason);
   if (o.invoice) fail(`هذا البون داخل الفاتورة ${o.invoice.number}. ألغِ الفاتورة أولًا.`, 409);
   if (o.hasReturn) fail('لا يمكن إلغاء فاتورة لها مرتجعات', 409);
+  if (o.deposit) {
+    const order = await col('docs').findOne({ _id: o.deposit._id }, { session: ctx.session });
+    if (order.advance - o.paid < order.advanceUsed) fail(`استُعمل هذا التسبيق في بون. ألغِ ${order.next.at(-1).number} أولًا.`, 409);
+    await col('docs').updateOne({ _id: order._id }, { $inc: { advance: -o.paid }, $pull: { deposits: { _id: o._id } } }, { session: ctx.session });
+  }
   const moves = [];
   let other = 0;
   if (o.type === 'invoice') await col('docs').updateMany({ 'invoice._id': o._id }, { $unset: { invoice: '' } }, { session: ctx.session });
@@ -202,6 +299,7 @@ export async function cancelDoc(ctx, id, input) {
   if (o.type === 'purchase') for (const l of o.lines) { const m = await moveStock(ctx, l.branch ?? o.branch, l.productId, -l.baseQty); other += l.net + m.value; moves.push(m); }
   const doc = await createDoc(ctx, 'cancel', { branch: o.branch, party: o.party, ref: { _id: o._id, number: o.number }, origType: o.type, total: o.total, paid: o.paid, account: o.account, note: reason, ...(o.tva && { tva: -o.tva }), r: { sales: -o.r.sales || 0, cost: -o.r.cost || 0, expense: -o.r.expense || 0, other } });
   await col('docs').updateOne({ _id: o._id }, { $set: { status: 'cancelled', cancelledBy: { _id: doc._id, number: doc.number, reason, user: ctx.user, at: ctx.at } } }, { session: ctx.session });
+  await releaseSource(ctx, o);
   await saveStock(ctx, doc, moves);
   const cashIn = ['sale', 'payment_in', 'invoice'].includes(o.type);
   await moveCash(ctx, doc, o.account, cashIn ? -o.paid : o.paid);
