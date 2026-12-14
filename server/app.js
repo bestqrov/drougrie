@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { col, transact, COLLECTIONS } from './db.js';
 import * as L from './ledger.js';
 import * as A from './auth.js';
-import { AppError, fail, int, str, oid, oneOf, TZ, stockOf, BRANCHES, BRANCH_IDS } from './util.js';
+import { AppError, fail, int, str, oid, oneOf, TZ, stockOf, canInvoice, yearOf, BRANCHES, BRANCH_IDS } from './util.js';
 
 const body = (req) => (req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {});
 const pick = (o, keys) => Object.fromEntries(keys.map((k) => [k, o[k]]));
@@ -88,12 +88,12 @@ export function createApp() {
   // رابط الفاتورة الذي يُرسل للزبون عبر واتساب
   api.get('/public/invoice/:token', async (req, res) => {
     if (!/^[0-9a-f]{32}$/.test(req.params.token)) fail('الفاتورة غير موجودة', 404);
-    const d = await col('docs').findOne({ token: req.params.token, type: 'sale' });
+    const d = await col('docs').findOne({ token: req.params.token, type: { $in: ['sale', 'invoice'] } });
     if (!d) fail('الفاتورة غير موجودة', 404);
     res.json({
       branches: BRANCHES,
-      shop: pick(await col('settings').findOne({ _id: 'shop' }), ['name', 'phone', 'address', 'ice', 'footer']),
-      doc: { ...pick(d, ['type', 'number', 'status', 'at', 'subtotal', 'discount', 'total', 'paid', 'account', 'branch']), party: d.party && pick(d.party, ['name', 'ice']), user: {}, lines: d.lines.map((l) => pick(l, ['ref', 'name', 'unit', 'qty', 'price', 'total'])) },
+      shop: pick(await col('settings').findOne({ _id: 'shop' }), ['name', 'phone', 'address', 'ice', 'taxId', 'rc', 'patente', 'footer']),
+      doc: { ...pick(d, ['type', 'number', 'status', 'at', 'subtotal', 'discount', 'total', 'paid', 'account', 'branch', 'year', 'ht', 'rate', 'tva']), sales: d.sales?.map((s) => pick(s, ['number', 'at'])), party: d.party && pick(d.party, ['name', 'ice', 'address']), user: {}, lines: d.lines.map((l) => pick(l, ['bl', 'ref', 'name', 'unit', 'qty', 'price', 'total'])) },
     });
   });
 
@@ -109,6 +109,7 @@ export function createApp() {
   // ---- العمليات ----
   api.post('/sales', op((c, b) => L.sale(c, b)));
   api.post('/payments', op((c, b) => L.payment(c, b)));
+  api.post('/invoices', admin, op((c, b) => L.invoice(c, b)));
   api.post('/purchases', admin, op((c, b) => L.purchase(c, b)));
   api.post('/expenses', admin, op((c, b) => L.expense(c, b)));
   api.post('/cash/move', admin, op((c, b) => L.cashMove(c, b)));
@@ -127,6 +128,26 @@ export function createApp() {
     if (s) q.$or = [{ number: { $regex: s, $options: 'i' } }, { 'party.name': { $regex: s, $options: 'i' } }, { note: { $regex: s, $options: 'i' } }];
     const rows = await col('docs').find(q, { projection: { token: 0 } }).sort({ at: -1, _id: -1 }).skip(skip(req.query)).limit(51).toArray();
     res.json({ rows: rows.slice(0, 50).map((d) => viewDoc(req, d)), more: rows.length > 50 });
+  });
+  // بونات الزبون التي لم تدخل في أي فاتورة وما زال أجلها مفتوحًا
+  api.get('/invoiceable/:partyId', admin, async (req, res) => {
+    const now = new Date(), rows = await col('docs').find({ type: 'sale', status: 'confirmed', 'party._id': oid(req.params.partyId), invoice: { $exists: false }, at: { $gte: new Date(now.getFullYear() - 1, 0, 0) } }).sort({ at: 1, _id: 1 }).toArray();
+    res.json(rows.filter((d) => canInvoice(d.at, now)).map((d) => ({ _id: d._id, number: d.number, at: d.at, year: yearOf(d.at), ht: L.invoiceLines(d).reduce((s, l) => s + l.net, 0) })).filter((d) => d.ht));
+  });
+  // جرد السنة: يُحسب من الحركات، فلا يتغير بعد مرور السنة
+  api.get('/inventory/:year', admin, async (req, res) => {
+    const year = oneOf(req.params.year, Array.from({ length: 100 }, (_, i) => String(2000 + i)), 'السنة'), y = { $dateToString: { date: '$at', format: '%Y', timezone: TZ } };
+    const sumIf = (field, ...conds) => ({ $sum: { $cond: [{ $and: conds }, field, 0] } }), inYear = { $eq: ['$y', year] };
+    const rows = await col('stockMoves').aggregate([
+      { $match: inBranch(req) }, { $set: { y } }, { $match: { y: { $lte: year } } },
+      // النقل بين المدن لا يُعد دخولًا ولا خروجًا عند عرض كل المدن
+      ...(req.branch ? [] : [{ $match: { kind: { $ne: 'stock_transfer' } } }]),
+      { $group: { _id: '$productId', name: { $last: '$name' }, start: sumIf('$qty', { $lt: ['$y', year] }), in: sumIf('$qty', inYear, { $gt: ['$qty', 0] }), out: sumIf('$qty', inYear, { $lt: ['$qty', 0] }), end: { $sum: '$qty' }, value: { $sum: '$value' } } },
+      { $lookup: { from: 'products', localField: '_id', foreignField: '_id', as: 'p' } }, { $set: { p: { $first: '$p' } } },
+      { $project: { name: { $ifNull: ['$p.name', '$name'] }, ref: '$p.ref', category: '$p.category', unit: '$p.baseUnit', start: 1, in: 1, out: 1, end: 1, value: 1 } }, { $sort: { name: 1 } },
+    ]).toArray();
+    const first = await col('stockMoves').findOne({}, { sort: { _id: 1 } }), now = +yearOf(new Date());
+    res.json({ year, years: Array.from({ length: now - (first ? +yearOf(first.at) : now) + 1 }, (_, i) => String(now - i)), rows: rows.filter((r) => r.start || r.in || r.out || r.end) });
   });
   api.get('/docs/:id', async (req, res) => {
     const d = await col('docs').findOne({ _id: oid(req.params.id) });
@@ -213,7 +234,7 @@ export function createApp() {
   });
   api.get('/report', admin, async (req, res) => {
     const m = { $match: { ...dates(req.query), ...inBranch(req) } };
-    const sums = { sales: { $sum: '$r.sales' }, cost: { $sum: '$r.cost' }, expense: { $sum: '$r.expense' }, other: { $sum: '$r.other' } };
+    const sums = { sales: { $sum: '$r.sales' }, cost: { $sum: '$r.cost' }, expense: { $sum: '$r.expense' }, other: { $sum: '$r.other' }, tva: { $sum: '$tva' } };
     const [tot, days, cats, flows, accounts, debts, products, cities, top] = await Promise.all([
       col('docs').aggregate([m, { $group: { _id: null, ...sums, count: { $sum: { $cond: [{ $and: [{ $eq: ['$type', 'sale'] }, { $eq: ['$status', 'confirmed'] }] }, 1, 0] } } } }]).toArray(),
       col('docs').aggregate([m, { $group: { _id: { $dateToString: { date: '$at', format: '%Y-%m-%d', timezone: TZ } }, ...sums } }, { $sort: { _id: 1 } }]).toArray(),
@@ -234,7 +255,7 @@ export function createApp() {
 
   // ---- الإدارة ----
   api.put('/settings', admin, op(async (c, b) => {
-    const s = { name: str(b.name, 'اسم المحل', { required: true }), phone: str(b.phone, 'الهاتف'), address: str(b.address, 'العنوان'), ice: str(b.ice, 'ICE', { max: 30 }), footer: str(b.footer, 'نص أسفل الفاتورة'), maxDiscount: int(b.maxDiscount, 'أقصى تخفيض', 0, 100) };
+    const s = { name: str(b.name, 'اسم المحل', { required: true }), phone: str(b.phone, 'الهاتف'), address: str(b.address, 'العنوان'), ice: str(b.ice, 'ICE', { max: 30 }), taxId: str(b.taxId, 'IF', { max: 30 }), rc: str(b.rc, 'RC', { max: 30 }), patente: str(b.patente, 'Patente', { max: 30 }), footer: str(b.footer, 'نص أسفل الفاتورة'), maxDiscount: int(b.maxDiscount, 'أقصى تخفيض', 0, 100) };
     const old = await col('settings').findOneAndUpdate({ _id: 'shop' }, { $set: s }, { session: c.session });
     await L.audit(c, 'تعديل الإعدادات', s.name, old, s);
     return { ok: true };

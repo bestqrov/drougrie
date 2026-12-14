@@ -48,3 +48,7 @@ export const BRANCH_IDS = Object.keys(BRANCHES);
 export const stockOf = (p, branch) => p.stock?.[branch] ?? { qty: 0, value: 0 };
 export const TZ = 'Africa/Casablanca';
 export const yearOf = (d) => new Intl.DateTimeFormat('en', { timeZone: TZ, year: 'numeric' }).format(d);
+const monthOf = (d) => new Intl.DateTimeFormat('en', { timeZone: TZ, month: 'numeric' }).format(d);
+// بون السنة يُفوتر في سنته، أو إلى نهاية يناير من السنة الموالية. بعدها لا.
+export const canInvoice = (blAt, now) => yearOf(blAt) === yearOf(now) || (+yearOf(blAt) === yearOf(now) - 1 && monthOf(now) === '1');
+export const TVA = 20;

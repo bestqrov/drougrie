@@ -8,17 +8,18 @@ import { App, api, currentBranch, Field, Icon, saveBranch } from './lib.jsx';
 import { Trade } from './trade.jsx';
 import { Purchase } from './purchase.jsx';
 import { Docs, DocPage, PublicInvoice } from './docs.jsx';
+import { Inventory, NewInvoice } from './invoice.jsx';
 import { Credits, Finance } from './finance.jsx';
 import { Home, Products, Parties, PartyPage, Cash, Settings } from './pages.jsx';
 
 // [المسار، الأيقونة، الاسم، متاح للبائع]
 const MENU = [
-  ['البيع', [['sell', 'sell', 'بيع جديد', 1], ['sales', 'list', 'المبيعات', 1], ['customers', 'people', 'الزبائن', 1]]],
-  ['المخزون', [['products', 'box', 'المنتجات', 1], ['purchases', 'buy', 'المشتريات'], ['suppliers', 'truck', 'الموردون']]],
+  ['البيع', [['sell', 'sell', 'بيع جديد', 1], ['sales', 'list', 'المبيعات', 1], ['invoices', 'id', 'الفواتير'], ['customers', 'people', 'الزبائن', 1]]],
+  ['المخزون', [['products', 'box', 'المنتجات', 1], ['purchases', 'buy', 'المشتريات'], ['suppliers', 'truck', 'الموردون'], ['inventory', 'date', 'جرد السنة']]],
   ['المالية', [['finance', 'wallet', 'ملخص المالية'], ['cash', 'cash', 'الصندوق'], ['bank', 'bank', 'البنك'], ['credits', 'debt', 'الكريدي', 1], ['expenses', 'expense', 'المصاريف']]],
   ['الإدارة', [['reports', 'home', 'التقارير'], ['settings', 'gear', 'الإعدادات']]],
 ];
-const PARENT = { buy: 'purchases' };
+const PARENT = { buy: 'purchases', invoice: 'invoices' };
 const THEMES = [['green', 'أخضر', '#1fd08a'], ['cyan', 'سماوي', '#62d0e2'], ['orange', 'برتقالي', '#ff7a2b'], ['purple', 'بنفسجي', '#5b5286'], ['red', 'أحمر', '#d5524f']];
 const stored = () => { try { return localStorage.getItem('theme'); } catch { return null; } };
 const firstTheme = THEMES.some((t) => t[0] === stored()) ? stored() : 'green';
@@ -54,10 +55,11 @@ function Root() {
   const Toast = note && <div className={`toast ${note.bad ? 'bad' : ''}`} role={note.bad ? 'alert' : 'status'} popover="manual" ref={(el) => el && !el.matches(':popover-open') && el.showPopover()}>{note.text}</div>;
   if (!me.user) return <App.Provider value={ctx}><Login />{Toast}</App.Provider>;
   const groups = MENU.map(([g, items]) => [g, items.filter((n) => admin || n[3])]).filter(([, items]) => items.length), nav = groups.flatMap(([, items]) => items);
-  const cur = nav.some((n) => n[0] === page) || ['doc', 'party'].includes(page) || (admin && page === 'buy') ? page : 'sell';
+  const cur = nav.some((n) => n[0] === page) || ['doc', 'party'].includes(page) || (admin && ['buy', 'invoice'].includes(page)) ? page : 'sell';
   const view = {
     sell: () => <Trade key={`sell${city}`} />, buy: () => <Purchase key="buy" />,
     sales: () => <Docs key="sales" title="المبيعات" types={[['sale,sale_return', 'الكل'], ['sale', 'البونات'], ['sale_return', 'المرتجعات'], ['payment_in', 'التحصيلات']]} add={['sell', 'بيع جديد']} />,
+    invoices: () => <Docs key="invoices" title="الفواتير" types={[['invoice', 'الكل']]} add={['invoice', 'فاتورة جديدة']} />, invoice: () => <NewInvoice key={`inv${id}${city}`} id={id} />, inventory: () => <Inventory />,
     purchases: () => <Docs key="purchases" title="المشتريات" types={[['purchase,purchase_return', 'الكل'], ['purchase', 'الفواتير'], ['purchase_return', 'المرتجعات'], ['payment_out', 'الأداءات'], ['stock_transfer', 'النقل بين المدن']]} add={['buy', 'فاتورة شراء جديدة']} />,
     expenses: () => <Docs key="expenses" title="المصاريف" types={[['expense', 'الكل']]} expense />,
     doc: () => <DocPage key={id} id={id} />, party: () => <PartyPage key={id} id={id} />,
@@ -65,7 +67,7 @@ function Root() {
     products: () => <Products />, finance: () => <Finance />, credits: () => <Credits />, cash: () => <Cash key="cash" account="cash" />, bank: () => <Cash key="bank" account="bank" />, reports: () => <Home />, settings: () => <Settings />,
   }[cur];
   const Link = ([k, icon, text]) => <a key={k} href={`#/${k}`} aria-current={(PARENT[cur] ?? cur) === k ? 'page' : undefined}><Icon n={icon} /><span>{text}</span>{k === 'products' && low > 0 && <b className="badge" title="منتجات وصلت إلى حد التنبيه">{low}</b>}</a>;
-  const crumb = { doc: 'تفاصيل العملية', party: 'كشف الحساب', buy: 'فاتورة شراء' }[cur] ?? nav.find((n) => n[0] === cur)[2], group = groups.find(([, items]) => items.some((n) => n[0] === (PARENT[cur] ?? cur)))?.[0];
+  const crumb = { doc: 'تفاصيل العملية', party: 'كشف الحساب', buy: 'فاتورة شراء', invoice: 'فاتورة جديدة' }[cur] ?? nav.find((n) => n[0] === cur)[2], group = groups.find(([, items]) => items.some((n) => n[0] === (PARENT[cur] ?? cur)))?.[0];
   const tabs = (admin ? ['sell', 'sales', 'products', 'finance'] : ['sell', 'sales', 'customers', 'credits']).map((k) => nav.find((n) => n[0] === k));
   const logout = async () => { try { await api('/logout', { method: 'POST' }); sessionStorage.removeItem('purchase-draft'); location.hash = ''; load(); } catch (e) { toast(e.message, true); } };
   return <App.Provider value={ctx}>

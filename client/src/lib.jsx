@@ -83,6 +83,10 @@ export const unitsOf = (p) => [{ name: p.baseUnit, factor: 1000, price: p.price 
 const opt = { timeZone: 'Africa/Casablanca' };
 export const date = (d) => new Intl.DateTimeFormat('fr-FR', { ...opt, dateStyle: 'short' }).format(new Date(d));
 export const dateTime = (d) => new Intl.DateTimeFormat('fr-FR', { ...opt, dateStyle: 'short', timeStyle: 'short' }).format(new Date(d));
+const part = (d, o) => +new Intl.DateTimeFormat('en', { ...opt, ...o }).format(new Date(d));
+export const yearOf = (d) => part(d, { year: 'numeric' });
+// نفس قاعدة الخادم: بون السنة الماضية يُفوتر إلى نهاية يناير فقط
+export const canInvoice = (at) => { const n = new Date(); return yearOf(at) === yearOf(n) || (yearOf(at) === yearOf(n) - 1 && part(n, { month: 'numeric' }) === 1); };
 export function range(kind, from, to) {
   const d = new Date(); d.setHours(0, 0, 0, 0);
   const day = (x, n) => new Date(x.getFullYear(), x.getMonth(), x.getDate() + n);
@@ -99,7 +103,7 @@ export function range(kind, from, to) {
   return q.toString();
 }
 
-export const TYPE = { sale: 'بيع', sale_return: 'مرتجع بيع', purchase: 'شراء', purchase_return: 'مرتجع شراء', payment_in: 'تحصيل من زبون', payment_out: 'أداء لمورد', expense: 'مصروف', cash_in: 'إيداع', cash_out: 'سحب', transfer: 'تحويل', adjust: 'جرد', stock_transfer: 'نقل سلعة', closing: 'إغلاق الصندوق', cancel: 'إلغاء', opening: 'رصيد افتتاحي' };
+export const TYPE = { sale: 'بيع', invoice: 'فاتورة', sale_return: 'مرتجع بيع', purchase: 'شراء', purchase_return: 'مرتجع شراء', payment_in: 'تحصيل من زبون', payment_out: 'أداء لمورد', expense: 'مصروف', cash_in: 'إيداع', cash_out: 'سحب', transfer: 'تحويل', adjust: 'جرد', stock_transfer: 'نقل سلعة', closing: 'إغلاق الصندوق', cancel: 'إلغاء', opening: 'رصيد افتتاحي' };
 export const ACCOUNT = { cash: 'نقدًا', bank: 'بنك / شيك' };
 export const UNITS = ['حبة', 'متر', 'كيلو', 'لتر', 'صندوق', 'كيس', 'علبة', 'لفة'];
 export const CATEGORIES = ['الصباغة والدهان', 'الورنيش والمذيبات', 'أدوات الصباغة', 'الإسمنت ومواد البناء', 'الجبس والمعجون', 'الزليج واللصاق', 'العزل ومنع التسرب', 'السباكة والأنابيب', 'الصنابير ولوازم الحمام', 'الكهرباء والكابلات', 'الإنارة والمصابيح', 'البراغي والمسامير', 'الأقفال والمقابض', 'الحدادة واللحام', 'النجارة والخشب', 'الألومنيوم والزجاج', 'إكسسوارات الألومنيوم و PVC', 'العدة اليدوية', 'الآلات الكهربائية', 'اللصاق والسيليكون', 'مواد التنظيف', 'المبيدات', 'الأدوات المنزلية', 'البستنة والسقي', 'السلامة والوقاية', 'الغاز ولوازمه', 'الحبال والسلاسل', 'أخرى'];

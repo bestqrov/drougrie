@@ -19,6 +19,8 @@ export async function connect(uri, name = 'droguerie') {
   await idx('docs', { token: 1 }, { unique: true, partialFilterExpression: { token: { $gt: '' } } });
   await idx('docs', { type: 1, at: -1 });
   await idx('docs', { at: -1 });
+  await idx('docs', { 'party._id': 1, type: 1 });
+  await idx('docs', { 'invoice._id': 1 }, { sparse: true });
   await idx('stockMoves', { productId: 1, _id: -1 });
   await idx('partyMoves', { partyId: 1, _id: 1 });
   await idx('cashMoves', { at: -1 });

@@ -1,10 +1,11 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { MongoClient } from 'mongodb';
+import { MongoClient, ObjectId } from 'mongodb';
 import { startMongo } from '../scripts/mongo.js';
 import { connect, close, col } from '../server/db.js';
 import { createApp } from '../server/app.js';
 import { importCatalogue } from '../scripts/import-catalogue.js';
+import { canInvoice } from '../server/util.js';
 import { dirhams } from '../client/src/words.js';
 
 let mongo, server, base, admin, seller;
@@ -284,4 +285,58 @@ test('المرجع: فريد، يظهر في البون، والاستيراد �
   assert.deepEqual(await importCatalogue(), { added: 38, skipped: 1 });
   assert.deepEqual(await importCatalogue(), { added: 0, skipped: 39 });
   assert.equal(ok(await admin('GET', '/products')).find((p) => p.ref === 'R-L-M').price, 105);
+});
+
+test('الفاتورة: تجمع البونات وتزيد الضريبة، والسنة الماضية إلى نهاية يناير فقط', async () => {
+  const at = (s) => new Date(s), yes = (a, b) => assert.equal(canInvoice(at(a), at(b)), true), no = (a, b) => assert.equal(canInvoice(at(a), at(b)), false);
+  yes('2026-03-01', '2026-12-31'); yes('2026-12-31', '2027-01-31T20:00:00Z'); no('2026-12-31', '2027-02-01T12:00:00Z'); no('2026-05-01', '2028-01-05'); yes('2027-01-02', '2027-02-05');
+  const id = await mk({ qty: 100000, cost: 500 }), c = await party('customer', { ice: '001' }), other = await party('customer');
+  const line = (q) => [{ productId: id, unit: 'حبة', qty: q * 1000 }], sell = async (o) => ok(await admin('POST', '/sales', { partyId: c, paid: 0, lines: line(5), ...o }))._id;
+  const a = await sell(), b = await sell({ discount: 1001 }), old = await sell(), anon = await sell({ partyId: undefined, paid: 10000 });
+  ok(await admin('POST', `/docs/${a}/return`, { lines: [{ index: 0, qty: 1000 }], paid: 0 }));
+  const before = await report(), stock = (await prod(id)).qty, debt = await balance(c); // 8000 + 8999 + 10000
+  assert.equal(debt, 26999);
+  assert.equal(ok(await admin('GET', `/invoiceable/${c}`)).length, 3);
+  bad(await seller('POST', '/invoices', { partyId: c, sales: [a] }), 403);
+  bad(await admin('POST', '/invoices', { partyId: other, sales: [a] }), 409);
+  bad(await admin('POST', '/invoices', { partyId: c, sales: [] }), 400);
+  const set = (d) => col('docs').updateOne({ _id: new ObjectId(old) }, { $set: { at: d } }), y = new Date().getFullYear();
+  await set(new Date(y - 2, 5, 1));
+  assert.match(bad(await admin('POST', '/invoices', { partyId: c, sales: [old] }), 409), /انتهى أجل/);
+  assert.match(bad(await admin('POST', '/invoices', { partyId: c, sales: [a, old] }), 409), /سنتين|انتهى أجل/);
+  assert.equal(ok(await admin('GET', `/invoiceable/${c}`)).length, 2);
+  const f = ok(await admin('POST', '/invoices', { partyId: c, sales: [a, b], paid: 0 }))._id, d = ok(await admin('GET', `/docs/${f}`));
+  assert.deepEqual([d.subtotal, d.discount, d.ht, d.tva, d.total, d.lines.length], [18000, 1001, 16999, 3400, 20399, 2]);
+  assert.match(d.number, /^FAC-\d{4}-00001$/);
+  assert.equal(await balance(c), debt + 3400);
+  const now = await report();
+  assert.deepEqual([now.totals.sales, now.cash, now.totals.tva, (await prod(id)).qty], [before.totals.sales, before.cash, 3400, stock]); // لا بيع مضاعف
+  bad(await admin('POST', '/invoices', { partyId: c, sales: [a] }), 409);
+  bad(await admin('POST', `/docs/${a}/cancel`, { reason: 'x' }), 409);
+  bad(await admin('POST', `/docs/${b}/return`, { lines: [{ index: 0, qty: 1000 }], paid: 0 }), 409);
+  bad(await seller('GET', `/docs/${f}`), 404);
+  const pub = await (await fetch(`${base}/public/invoice/${d.token}`)).json();
+  assert.equal(pub.doc.total, 20399); assert.equal(JSON.stringify(pub).includes('cost'), false);
+  ok(await admin('POST', `/docs/${f}/cancel`, { reason: 'x' }));
+  assert.equal(await balance(c), debt); assert.equal((await report()).totals.tva, 0);
+  const g = ok(await admin('POST', '/invoices', { partyId: c, sales: [a, b], paid: 3400 }))._id; // الضريبة مؤداة نقدًا
+  assert.equal(await balance(c), debt); assert.equal((await report()).cash, before.cash + 3400);
+  ok(await admin('POST', `/docs/${g}/cancel`, { reason: 'x' }));
+  assert.deepEqual([await balance(c), (await report()).cash], [debt, before.cash]);
+  const [p, q] = await Promise.all([1, 2].map(() => admin('POST', '/invoices', { partyId: c, sales: [a, b] })));
+  assert.deepEqual([p.status, q.status].sort(), [200, 409]);
+  ok(await admin('POST', '/invoices', { partyId: other, sales: [anon] })); // بون زبون عابر
+});
+
+test('جرد السنة: من الحركات، وكل سنة وحدها', async () => {
+  const id = await mk({ qty: 10000, cost: 100 }), y = new Date().getFullYear(), get = async (yy, who = admin) => ok(await who('GET', `/inventory/${yy}`)).rows.find((r) => r._id === id);
+  await col('stockMoves').updateMany({ productId: new ObjectId(id) }, { $set: { at: new Date(y - 1, 5, 1) } });
+  ok(await admin('POST', '/sales', { paid: 6000, lines: [{ productId: id, unit: 'حبة', qty: 3000 }] }));
+  ok(await admin('POST', '/stock/transfer', { from: 'marrakech', to: 'agadir', lines: [{ productId: id, unit: 'حبة', qty: 2000 }] }));
+  const v = (r) => [r.start, r.in, r.out, r.end, r.value];
+  assert.deepEqual(v(await get(y - 1)), [0, 10000, 0, 10000, 1000]);
+  assert.deepEqual(v(await get(y)), [10000, 0, -5000, 5000, 500]);
+  const all = client(''); ok(await all('POST', '/login', { username: 'boss', password: 'password1' }));
+  assert.deepEqual(v(await get(y, all)), [10000, 0, -3000, 7000, 700]);
+  bad(await seller('GET', `/inventory/${y}`), 403);
 });

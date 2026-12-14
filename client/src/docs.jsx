@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { useApp, useLoad, useSubmit, Money, Qty, Icon, Modal, Field, NumInput, Select, Account, City, cityText, CityGate, Page, State, Period, range, cents, milli, money, date, dateTime, TYPE, ACCOUNT, EXPENSES, num } from './lib.jsx';
+import { canInvoice, useApp, useLoad, useSubmit, Money, Qty, Icon, Modal, Field, NumInput, Select, Account, City, cityText, CityGate, Page, State, Period, range, cents, milli, money, date, dateTime, TYPE, ACCOUNT, EXPENSES, num } from './lib.jsx';
 
-import { DeliveryNote } from './bl.jsx';
+import { DeliveryNote, Invoice } from './bl.jsx';
 
 export function Status({ d }) {
   if (d.status === 'cancelled') return <span className="tag red">ملغاة</span>;
@@ -21,7 +21,7 @@ export function Docs({ title, types, add, expense }) {
     <State q={docs} empty={docs.data && !docs.data.rows.length && 'لا توجد عمليات في هذه الفترة'}>
       <div className="card table stack docs"><table><thead><tr><th>الرقم</th><th>التاريخ</th><th>{expense ? 'التصنيف' : 'الاسم'}</th><th>الحالة</th><th className="end">المبلغ</th></tr></thead>
         <tbody>{docs.data?.rows.map((d) => <tr key={d._id} className="link" onClick={() => { location.hash = `#/doc/${d._id}`; }}>
-          <td><a href={`#/doc/${d._id}`}><bdi dir="ltr">{d.number}</bdi></a></td><td><bdi dir="ltr">{dateTime(d.at)}</bdi></td><td>{d.category ?? d.party?.name ?? (d.type === 'stock_transfer' ? 'نقل' : 'زبون عابر')} <City d={d} />{d.note && <small className="muted"> — {d.note}</small>}</td><td><Status d={d} /></td><td className="end"><Money v={d.total} cur={false} /></td>
+          <td><a href={`#/doc/${d._id}`}><bdi dir="ltr">{d.number}</bdi></a></td><td><bdi dir="ltr">{dateTime(d.at)}</bdi></td><td>{d.category ?? d.party?.name ?? (d.type === 'stock_transfer' ? 'نقل' : 'زبون عابر')} <City d={d} />{d.note && <small className="muted"> — {d.note}</small>}{d.type === 'sale' && d.invoice && <span className="tag">مفوتر</span>}</td><td><Status d={d} /></td><td className="end"><Money v={d.total} cur={false} /></td>
         </tr>)}</tbody></table></div>
       <div className="pager">{page > 0 && <button onClick={() => setPage(page - 1)}>الأحدث</button>}{docs.data?.more && <button onClick={() => setPage(page + 1)}>الأقدم</button>}</div>
     </State>
@@ -66,8 +66,8 @@ export function print(size, title) {
   const s = document.createElement('style');
   s.textContent = size === 'ticket' ? '@page{size:80mm auto;margin:3mm}' : `@page{size:${size === 'a5' ? 'A5 portrait' : 'A4'};margin:${size === 'a5' ? '8mm 8mm 11mm' : '14mm'};@bottom-right{content:counter(page) '/' counter(pages);font:7pt sans-serif;color:#555}}`;
   document.head.append(s);
-  document.body.classList.toggle('ticket', size === 'ticket');
-  window.addEventListener('afterprint', () => { document.title = old; s.remove(); document.body.classList.remove('ticket'); }, { once: true });
+  document.body.classList.toggle('ticket', size === 'ticket'); document.body.classList.toggle('a4', size === 'a4');
+  window.addEventListener('afterprint', () => { document.title = old; s.remove(); document.body.classList.remove('ticket', 'a4'); }, { once: true });
   window.print();
 }
 const waPhone = (p) => { const d = (p ?? '').replace(/\D/g, ''); return /^0\d{9}$/.test(d) ? `212${d.slice(1)}` : /^212\d{9}$/.test(d) ? d : ''; };
@@ -77,21 +77,24 @@ export function DocPage({ id }) {
   const q = useLoad(`/docs/${id}`), d = q.data;
   const [modal, setModal] = useState('');
   const wa = () => {
-    const text = [`${shop.name}`, `${TYPE[d.type]} رقم ${d.number} — ${date(d.at)}`, ...(d.lines ?? []).map((l) => `• ${l.name}: ${num(l.qty)} ${l.unit} = ${money(l.total)}`), `المجموع: ${money(d.total)} درهم`, d.type === 'sale' && d.total > d.paid && `الباقي: ${money(d.total - d.paid)} درهم`, d.type === 'payment_in' && `الدين المتبقي: ${money(d.balanceAfter)} درهم`, d.token && `البون: ${location.origin}/i/${d.token}`].filter(Boolean).join('\n');
+    const text = [`${shop.name}`, `${TYPE[d.type]} رقم ${d.number} — ${date(d.at)}`, ...(d.lines ?? []).map((l) => `• ${l.name}: ${num(l.qty)} ${l.unit} = ${money(l.total)}`), `المجموع: ${money(d.total)} درهم`, d.type === 'sale' && d.total > d.paid && `الباقي: ${money(d.total - d.paid)} درهم`, d.type === 'payment_in' && `الدين المتبقي: ${money(d.balanceAfter)} درهم`, d.token && `${d.type === 'invoice' ? 'الفاتورة' : 'البون'}: ${location.origin}/i/${d.token}`].filter(Boolean).join('\n');
     window.open(`https://wa.me/${waPhone(d.party?.phone)}?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
   };
   const reversible = d?.status === 'confirmed' && admin;
   return <State q={q}>{d && <div className="doc">
     <div className="head noprint"><button className="icon" onClick={() => history.back()} aria-label="رجوع"><Icon n="back" /></button><h1><bdi dir="ltr">{d.number}</bdi> <Status d={d} /></h1><div className="actions">
       {d.type === 'sale' && <a className="btn primary" href="#/sell">بيع جديد</a>}
-      {d.type === 'sale' ? <button onClick={() => print('a5', d.number)}><Icon n="print" />طباعة البون A5</button> : <button onClick={() => print('ticket')}><Icon n="print" />تذكرة</button>}<button onClick={() => print('a4', d.number)}><Icon n="print" />A4 / PDF</button>
-      {['sale', 'sale_return', 'payment_in'].includes(d.type) && <button onClick={wa}>واتساب</button>}
-      {reversible && ['sale', 'purchase'].includes(d.type) && d.lines.some((l) => l.qty > l.retQty) && <button onClick={() => setModal('return')}>إرجاع سلعة</button>}
-      {reversible && !d.hasReturn && ['sale', 'purchase', 'payment_in', 'payment_out', 'expense'].includes(d.type) && <button className="danger" onClick={() => setModal('cancel')}>إلغاء العملية</button>}
+      {d.type === 'sale' && admin && d.status === 'confirmed' && !d.invoice && canInvoice(d.at) && <a className="btn" href={`#/invoice/bl-${d._id}`}><Icon n="list" />فاتورة</a>}
+      {d.type === 'sale' ? <button onClick={() => print('a5', d.number)}><Icon n="print" />طباعة البون A5</button> : d.type === 'invoice' ? null : <button onClick={() => print('ticket')}><Icon n="print" />تذكرة</button>}<button onClick={() => print('a4', d.number)}><Icon n="print" />A4 / PDF</button>
+      {['sale', 'sale_return', 'payment_in', 'invoice'].includes(d.type) && <button onClick={wa}>واتساب</button>}
+      {reversible && !d.invoice && ['sale', 'purchase'].includes(d.type) && d.lines.some((l) => l.qty > l.retQty) && <button onClick={() => setModal('return')}>إرجاع سلعة</button>}
+      {reversible && !d.hasReturn && !d.invoice && ['sale', 'purchase', 'payment_in', 'payment_out', 'expense', 'invoice'].includes(d.type) && <button className="danger" onClick={() => setModal('cancel')}>إلغاء العملية</button>}
     </div></div>
     {d.cancelledBy && <p className="notice noprint">أُلغيت بالعملية <a href={`#/doc/${d.cancelledBy._id}`}><bdi dir="ltr">{d.cancelledBy.number}</bdi></a> من طرف {d.cancelledBy.user.name} — السبب: {d.cancelledBy.reason}</p>}
     {d.ref && <p className="notice noprint">العملية الأصلية: <a href={`#/doc/${d.ref._id}`}><bdi dir="ltr">{d.ref.number}</bdi></a></p>}
-    {d.type === 'sale' ? <DeliveryNote doc={d} shop={shop} /> : <Paper doc={d} shop={shop} branches={branches} />}
+    {d.invoice && <p className="notice noprint">هذا البون داخل الفاتورة {admin ? <a href={`#/doc/${d.invoice._id}`}><bdi dir="ltr">{d.invoice.number}</bdi></a> : <bdi dir="ltr">{d.invoice.number}</bdi>}{admin && '. لتعديله ألغِ الفاتورة أولًا.'}</p>}
+    {d.type === 'invoice' && !d.party.ice && <p className="notice noprint">لا يوجد ICE لهذا الزبون في الفاتورة. إن كان شركة، ألغِ الفاتورة وأضف ICE في حسابه ثم أعد إنشاءها.</p>}
+    {d.type === 'sale' ? <DeliveryNote doc={d} shop={shop} /> : d.type === 'invoice' ? <Invoice doc={d} shop={shop} /> : <Paper doc={d} shop={shop} branches={branches} />}
     <p className="muted noprint">سجلها {d.user.name}{admin && d.type === 'sale' && <> — التكلفة <Money v={d.r.cost} />، الربح <Money v={d.r.sales - d.r.cost} /></>}</p>
     {modal === 'cancel' && <Cancel d={d} onClose={() => setModal('')} onDone={() => { setModal(''); q.reload(); }} />}
     {modal === 'return' && <Return d={d} onClose={() => setModal('')} />}
@@ -101,8 +104,8 @@ export function DocPage({ id }) {
 function Cancel({ d, onClose, onDone }) {
   const [reason, setReason] = useState(''), [submit, busy] = useSubmit();
   return <Modal title={`إلغاء ${d.number}`} onClose={onClose}><form onSubmit={async (e) => { e.preventDefault(); if (await submit(`/docs/${d._id}/cancel`, { reason }, { ok: 'تم الإلغاء بعملية عكسية' })) onDone(); }}>
-    <p>ستُسجَّل عملية عكسية بتاريخ اليوم تعيد {d.lines ? 'المخزون والدين والصندوق' : 'الدين والصندوق'} كما كانوا. تبقى العملية الأصلية ظاهرة في السجل.</p>
-    {d.paid > 0 && <p className="notice">{['sale', 'payment_in'].includes(d.type) ? 'يخرج من' : 'يرجع إلى'} {d.account === 'cash' ? 'الصندوق' : 'البنك'}: <Money v={d.paid} /></p>}
+    <p>{d.type === 'invoice' ? 'تُزال الضريبة من دين الزبون، وترجع البونات قابلة للفوترة. البيع والمخزون لا يتغيران.' : <>ستُسجَّل عملية عكسية بتاريخ اليوم تعيد {d.lines ? 'المخزون والدين والصندوق' : 'الدين والصندوق'} كما كانوا.</>} تبقى العملية الأصلية ظاهرة في السجل.</p>
+    {d.paid > 0 && <p className="notice">{['sale', 'payment_in', 'invoice'].includes(d.type) ? 'يخرج من' : 'يرجع إلى'} {d.account === 'cash' ? 'الصندوق' : 'البنك'}: <Money v={d.paid} /></p>}
     <Field icon="edit" label="سبب الإلغاء"><input autoFocus required value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
     <button className="danger big" disabled={busy || !reason.trim()}>تأكيد الإلغاء</button>
   </form></Modal>;
@@ -127,5 +130,5 @@ function Return({ d, onClose }) {
 
 export function PublicInvoice({ token }) {
   const q = useLoad(`/public/invoice/${token}`);
-  return <div className="public"><State q={q}>{q.data && <><DeliveryNote doc={q.data.doc} shop={q.data.shop} /><button className="primary big noprint" onClick={() => print('a5', q.data.doc.number)}><Icon n="print" />طباعة أو حفظ PDF</button></>}</State></div>;
+  return <div className="public"><State q={q}>{q.data && <>{q.data.doc.type === 'invoice' ? <Invoice doc={q.data.doc} shop={q.data.shop} /> : <DeliveryNote doc={q.data.doc} shop={q.data.shop} />}<button className="primary big noprint" onClick={() => print(q.data.doc.type === 'invoice' ? 'a4' : 'a5', q.data.doc.number)}><Icon n="print" />طباعة أو حفظ PDF</button></>}</State></div>;
 }

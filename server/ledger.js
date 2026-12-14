@@ -1,12 +1,12 @@
 // قلب النظام: كل الأرصدة (مخزون، ديون، صندوق) لا تتغير إلا عبر حركات مسجلة هنا.
 import { randomBytes } from 'node:crypto';
 import { col } from './db.js';
-import { fail, int, str, oid, oneOf, mulDiv, netTotals, yearOf, stockOf, BRANCHES, BRANCH_IDS } from './util.js';
+import { fail, int, str, oid, oneOf, mulDiv, netTotals, yearOf, stockOf, canInvoice, TVA, BRANCHES, BRANCH_IDS } from './util.js';
 
 export const WHOLE_UNITS = ['حبة', 'صندوق', 'كيس', 'علبة', 'لفة'];
 export const UNITS = [...WHOLE_UNITS, 'متر', 'كيلو', 'لتر'];
 export const EXPENSES = ['الكراء', 'الكهرباء', 'الماء', 'النقل', 'الأجور', 'الصيانة', 'أخرى'];
-const PREFIX = { sale: 'BL', sale_return: 'RV', purchase: 'FA', purchase_return: 'RA', payment_in: 'RC', payment_out: 'PF', expense: 'DP', cash_in: 'DE', cash_out: 'RT', transfer: 'TR', stock_transfer: 'TS', adjust: 'INV', closing: 'CL', cancel: 'AN' };
+const PREFIX = { sale: 'BL', sale_return: 'RV', purchase: 'FA', purchase_return: 'RA', payment_in: 'RC', payment_out: 'PF', expense: 'DP', cash_in: 'DE', cash_out: 'RT', transfer: 'TR', stock_transfer: 'TS', adjust: 'INV', closing: 'CL', cancel: 'AN', invoice: 'FAC' };
 const ACCOUNTS = ['cash', 'bank'];
 const dh = (c) => (c / 100).toFixed(2);
 
@@ -148,6 +148,7 @@ export async function returnDoc(ctx, id, input) {
   const orig = await col('docs').findOne({ _id: oid(id) }, { session: ctx.session });
   if (!orig || !['sale', 'purchase'].includes(orig.type)) fail('الفاتورة غير موجودة', 404);
   if (orig.status !== 'confirmed') fail('الفاتورة ملغاة', 409);
+  if (orig.invoice) fail(`هذا البون داخل الفاتورة ${orig.invoice.number}. ألغِ الفاتورة أولًا.`, 409);
   if (!Array.isArray(input.lines)) fail('حدد الكميات المرتجعة');
   const isSale = orig.type === 'sale';
   const lines = [], moves = [], seen = new Set();
@@ -190,20 +191,59 @@ export async function cancelDoc(ctx, id, input) {
   const reason = str(input.reason, 'سبب الإلغاء', { required: true, max: 500 });
   const o = await col('docs').findOne({ _id: oid(id) }, { session: ctx.session });
   if (!o) fail('العملية غير موجودة', 404);
-  if (!['sale', 'purchase', 'payment_in', 'payment_out', 'expense'].includes(o.type)) fail('هذا النوع من العمليات لا يمكن إلغاؤه');
+  if (!['sale', 'purchase', 'payment_in', 'payment_out', 'expense', 'invoice'].includes(o.type)) fail('هذا النوع من العمليات لا يمكن إلغاؤه');
   if (o.status !== 'confirmed') fail('العملية ملغاة من قبل', 409);
+  if (o.invoice) fail(`هذا البون داخل الفاتورة ${o.invoice.number}. ألغِ الفاتورة أولًا.`, 409);
   if (o.hasReturn) fail('لا يمكن إلغاء فاتورة لها مرتجعات', 409);
   const moves = [];
   let other = 0;
+  if (o.type === 'invoice') await col('docs').updateMany({ 'invoice._id': o._id }, { $unset: { invoice: '' } }, { session: ctx.session });
   if (o.type === 'sale') for (const l of o.lines) moves.push(await moveStock(ctx, o.branch, l.productId, l.baseQty, l.cost));
   if (o.type === 'purchase') for (const l of o.lines) { const m = await moveStock(ctx, l.branch ?? o.branch, l.productId, -l.baseQty); other += l.net + m.value; moves.push(m); }
-  const doc = await createDoc(ctx, 'cancel', { branch: o.branch, party: o.party, ref: { _id: o._id, number: o.number }, origType: o.type, total: o.total, paid: o.paid, account: o.account, note: reason, r: { sales: -o.r.sales || 0, cost: -o.r.cost || 0, expense: -o.r.expense || 0, other } });
+  const doc = await createDoc(ctx, 'cancel', { branch: o.branch, party: o.party, ref: { _id: o._id, number: o.number }, origType: o.type, total: o.total, paid: o.paid, account: o.account, note: reason, ...(o.tva && { tva: -o.tva }), r: { sales: -o.r.sales || 0, cost: -o.r.cost || 0, expense: -o.r.expense || 0, other } });
   await col('docs').updateOne({ _id: o._id }, { $set: { status: 'cancelled', cancelledBy: { _id: doc._id, number: doc.number, reason, user: ctx.user, at: ctx.at } } }, { session: ctx.session });
   await saveStock(ctx, doc, moves);
-  const cashIn = ['sale', 'payment_in'].includes(o.type);
+  const cashIn = ['sale', 'payment_in', 'invoice'].includes(o.type);
   await moveCash(ctx, doc, o.account, cashIn ? -o.paid : o.paid);
-  if (o.party) await moveParty(ctx, doc, o.party._id, o.type.startsWith('payment') ? o.paid : -(o.total - o.paid));
+  if (o.party) await moveParty(ctx, doc, o.party._id, o.type.startsWith('payment') ? o.paid : -((o.tva ?? o.total) - o.paid));
   await audit(ctx, 'إلغاء', `${o.number} بواسطة ${doc.number} — السبب: ${reason}`);
+  return { _id: doc._id, number: doc.number };
+}
+
+// ما بقي من البون بعد المرتجعات، بثمنه بدون ضريبة
+export function invoiceLines(d) {
+  return d.lines.filter((l) => l.qty > l.retQty).map((l) => {
+    const qty = l.qty - l.retQty, net = l.net - l.retNet;
+    return { bl: d.number, ref: l.ref ?? '', name: l.name, unit: l.unit, qty, price: l.price, total: l.net === l.total ? net : Math.max(net, mulDiv(qty, l.price, 1000)), net };
+  });
+}
+// الفاتورة تجمع بونات زبون واحد من سنة واحدة وتزيد الضريبة. السلعة والبيع مسجلان من قبل في البونات، فالضريبة وحدها تُضاف هنا.
+export async function invoice(ctx, input) {
+  const party = await getParty(ctx, input.partyId, 'customer', ctx.branch);
+  const ids = Array.isArray(input.sales) ? [...new Set(input.sales.map(String))] : [];
+  if (!ids.length || ids.length > 100) fail('اختر بونًا واحدًا على الأقل (100 كحد أقصى)');
+  const sales = await col('docs').find({ _id: { $in: ids.map((i) => oid(i)) }, type: 'sale' }, { session: ctx.session }).sort({ at: 1, _id: 1 }).toArray();
+  if (sales.length !== ids.length) fail('البون غير موجود', 404);
+  const year = yearOf(sales[0].at);
+  for (const d of sales) {
+    if (d.status !== 'confirmed') fail(`البون ملغى: ${d.number}`, 409);
+    if (d.invoice) fail(`البون ${d.number} داخل الفاتورة ${d.invoice.number}`, 409);
+    if (d.party ? !d.party._id.equals(party._id) : d.branch !== party.branch) fail(`البون ${d.number} ليس لهذا الزبون`, 409);
+    if (yearOf(d.at) !== year) fail('لا يمكن جمع بونات سنتين مختلفتين في فاتورة واحدة', 409);
+    if (!canInvoice(d.at, ctx.at)) fail(`انتهى أجل فوترة بونات ${year} (31 يناير ${+year + 1})`, 409);
+  }
+  const lines = sales.flatMap(invoiceLines), sum = (k) => lines.reduce((s, l) => s + l[k], 0);
+  const subtotal = sum('total'), ht = sum('net'), tva = mulDiv(ht, TVA, 100);
+  if (!ht) fail('لا يوجد مبلغ للفوترة في هذه البونات', 409);
+  const paid = int(input.paid ?? 0, 'المبلغ المؤدى', 0, tva);
+  const doc = await createDoc(ctx, 'invoice', {
+    branch: party.branch, party: { ...partyRef(party), address: party.address }, year, sales: sales.map((d) => ({ _id: d._id, number: d.number, at: d.at })),
+    lines, subtotal, discount: subtotal - ht, ht, rate: TVA, tva, total: ht + tva, paid, account: oneOf(input.account ?? 'cash', ACCOUNTS, 'طريقة الأداء'), token: randomBytes(16).toString('hex'),
+  });
+  await col('docs').updateMany({ _id: { $in: sales.map((d) => d._id) } }, { $set: { invoice: { _id: doc._id, number: doc.number } } }, { session: ctx.session });
+  await moveCash(ctx, doc, doc.account, paid);
+  await moveParty(ctx, doc, party._id, tva - paid);
+  await audit(ctx, 'فاتورة', `${doc.number} — ${party.name} — ${dh(doc.total)} درهم، ${sales.length} بون`);
   return { _id: doc._id, number: doc.number };
 }
 
