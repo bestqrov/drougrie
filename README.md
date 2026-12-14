@@ -16,6 +16,15 @@ npm test         # اختبارات القواعد التجارية
 3. أضف المتغيرات الموجودة في `.env.example`. اختر `SETUP_KEY` طويلًا وعشوائيًا.
 4. افتح الموقع وأنشئ حساب المدير باستعمال `SETUP_KEY`.
 
+### Coolify
+1. New Resource ثم المستودع، Build Pack: `Dockerfile`، الفرع `main`، Ports Exposes: `3000`.
+2. Environment Variables: `MONGODB_URI` و`MONGODB_DB` و`SETUP_KEY`. لا تفعّل Build Variable لأي منها، فهي لا تلزم إلا عند التشغيل.
+3. اكتب الدومين بـ `https://`. بدون HTTPS لن يعمل تسجيل الدخول لأن الكوكي آمن.
+4. في MongoDB Atlas، أضف IP خادم Coolify إلى Network Access.
+5. بعد أول نشر، لإدخال المنتجات: Terminal ثم `npm run catalogue`.
+
+قاعدة MongoDB داخل Coolify يجب أن تكون replica set، وإلا ترفض كل العمليات لأنها تعتمد على transactions.
+
 يُفترض وجود وسيط عكسي واحد مع HTTPS أمام الخادم، كما في أغلب الاستضافات.
 
 ## المدن والمستخدمون

@@ -12,7 +12,7 @@ import { Purchase } from './purchase.jsx';
 import { Docs, DocPage, PublicInvoice } from './docs.jsx';
 import { Inventory, NewInvoice } from './invoice.jsx';
 import { Credits, Finance } from './finance.jsx';
-import { Home, Products, Parties, PartyPage, Cash, Settings } from './pages.jsx';
+import { Products, Parties, PartyPage, Cash, Settings } from './pages.jsx';
 
 // [المسار، الأيقونة، الاسم، متاح للبائع]
 const MENU = [
@@ -20,12 +20,8 @@ const MENU = [
   ['البيع', [['sell', 'sell', 'بيع جديد', 1], ['sales', 'list', 'المبيعات', 1], ['quotes', 'quote', 'الدوفيات', 1], ['orders', 'order', 'الطلبيات', 1], ['invoices', 'id', 'الفواتير'], ['customers', 'people', 'الزبائن', 1]]],
   ['المخزون', [['products', 'box', 'المنتجات', 1], ['purchases', 'buy', 'المشتريات'], ['suppliers', 'truck', 'الموردون'], ['inventory', 'date', 'جرد السنة']]],
   ['المالية', [['finance', 'wallet', 'ملخص المالية'], ['cash', 'cash', 'الصندوق'], ['bank', 'bank', 'البنك'], ['credits', 'debt', 'الكريدي', 1], ['expenses', 'expense', 'المصاريف']]],
-  ['الإدارة', [['reports', 'home', 'التقارير'], ['settings', 'gear', 'الإعدادات']]],
+  ['الإدارة', [['settings', 'gear', 'الإعدادات']]],
 ];
-// قائمة الأيقونات الجانبية في الحاسوب: [المسار، اللون، اسم أقصر]
-const BAR = [['home', 'sky', 'لوحة القيادة'], ['hub', 'green', 'البيع'], ['quotes', 'sky'], ['orders', 'red'], ['invoices', 'blue'], ['products', 'violet'], ['purchases', 'indigo'], ['customers', 'pink'], ['suppliers', 'orange'], ['inventory', 'amber', 'الجرد'], ['finance', 'teal', 'المالية'], ['expenses', 'rose'], ['cash', 'blue'], ['reports', 'green'], ['settings', 'red']];
-const SELLER_BAR = [['home', 'sky', 'لوحة القيادة'], ['sell', 'green', 'بيع جديد'], ['sales', 'indigo'], ['quotes', 'teal'], ['orders', 'orange'], ['customers', 'pink'], ['products', 'violet'], ['credits', 'amber']];
-const UNDER = { sell: 'hub', sales: 'hub', bank: 'finance', credits: 'finance' };
 const PARENT = { buy: 'purchases', invoice: 'invoices', quote: 'quotes', order: 'orders' };
 const THEMES = [['blue', 'أزرق', '#3b82f6'], ['green', 'أخضر', '#1fd08a'], ['cyan', 'سماوي', '#62d0e2'], ['orange', 'برتقالي', '#ff7a2b'], ['purple', 'بنفسجي', '#5b5286'], ['red', 'أحمر', '#d5524f']];
 const stored = () => { try { return localStorage.getItem('theme'); } catch { return null; } };
@@ -76,26 +72,26 @@ function Root() {
     expenses: () => <Docs key="expenses" title="المصاريف" types={[['expense', 'الكل']]} expense />,
     doc: () => <DocPage key={id} id={id} />, party: () => <PartyPage key={id} id={id} />,
     customers: () => <Parties key={`customer${id}`} start={id} kind="customer" />, suppliers: () => <Parties key="supplier" kind="supplier" />,
-    products: () => <Products />, finance: () => <Finance />, credits: () => <Credits />, cash: () => <Cash key="cash" account="cash" />, bank: () => <Cash key="bank" account="bank" />, reports: () => <Home />, settings: () => <Settings />,
+    products: () => <Products />, finance: () => <Finance />, credits: () => <Credits />, cash: () => <Cash key="cash" account="cash" />, bank: () => <Cash key="bank" account="bank" />, settings: () => <Settings />,
   }[cur];
-  const Link = ([k, icon, text]) => <a key={k} href={`#/${k}`} aria-current={(PARENT[cur] ?? cur) === k ? 'page' : undefined}><Icon n={icon} /><span>{text}</span>{k === 'products' && low > 0 && <b className="badge" title="منتجات وصلت إلى حد التنبيه">{low}</b>}</a>;
+  const Link = ([k, icon, text]) => <a key={k} href={`#/${k}`} aria-current={(PARENT[cur] ?? cur) === k ? 'page' : undefined}>{icon && <Icon n={icon} />}<span>{text}</span>{k === 'products' && low > 0 && <b className="badge" title="منتجات وصلت إلى حد التنبيه">{low}</b>}</a>;
+  const sections = groups.map(([g, items]) => <section key={g}><h2>{g}</h2>{items.map(([k, , t]) => Link([k, null, t]))}</section>);
   const crumb = { doc: 'تفاصيل العملية', party: 'كشف الحساب', buy: 'فاتورة شراء', invoice: 'فاتورة جديدة', quote: 'دوفي جديد', order: 'طلبية جديدة' }[cur] ?? nav.find((n) => n[0] === cur)[2], group = groups.find(([, items]) => items.some((n) => n[0] === (PARENT[cur] ?? cur)))?.[0];
   const tabs = (admin ? ['home', 'sell', 'sales', 'products'] : ['home', 'sell', 'sales', 'credits']).map((k) => nav.find((n) => n[0] === k));
   const logout = async () => { try { await api('/logout', { method: 'POST' }); sessionStorage.removeItem('purchase-draft'); location.hash = ''; load(); } catch (e) { toast(e.message, true); } };
   const Cities = () => (admin ? <div className="cities" role="group" aria-label="المدينة">{[['', 'الكل'], ...Object.entries(me.branches)].map(([k, t]) => <button key={k} aria-pressed={city === k} onClick={() => setBranch(k)}>{t}</button>)}</div> : <span className="here"><Icon n="pin" />{me.branches[city]}</span>);
-  const bar = (admin ? BAR : SELLER_BAR).map(([k, hue, t]) => { const n = nav.find((x) => x[0] === k); return [k, hue, n[1], t ?? n[2]]; }), on = bar.some((b) => b[0] === cur) ? cur : bar.some((b) => b[0] === PARENT[cur]) ? PARENT[cur] : UNDER[cur];
   return <App.Provider value={ctx}>
     <aside className={menu ? 'open' : ''}>
       <div className="brand"><i>{me.shop.name.replace(/^ال/, '')[0]}</i><span>{me.shop.name}</span></div>
       <div className="who"><div className="avatar"><Icon n="user" /></div><div><b>{me.user.name}</b><small>{admin ? 'مدير' : `بائع — ${me.branches[city]}`}</small></div><button className="icon" aria-label="تسجيل الخروج" title="تسجيل الخروج" onClick={logout}><Icon n="out" /></button></div>
-      <nav>{groups.map(([g, items]) => <section key={g}><h2>{g}</h2>{items.map(Link)}</section>)}</nav><Themes />
+      <nav>{sections}</nav><Themes />
     </aside>
     {menu && <div className="shade" onClick={() => setMenu(false)} />}
     <div className="shell">
       <header className="topbar"><a className="logo" href="#/home"><i>{me.shop.name.replace(/^ال/, '')[0]}</i><b>{me.shop.name}</b></a><span className="today">{fullDate()}</span><Cities /><Themes /><Langs />
         <a className="bell" href="#/products" aria-label={low ? `${low} منتجات وصلت إلى حد التنبيه` : 'المخزون'}><Icon n="bell" />{low > 0 && <b className="badge">{low}</b>}</a><span className="hello"><b>{me.user.name}</b><small>{admin ? 'مدير' : 'بائع'}</small></span></header>
       <div className="crumbs"><a href="#/home" aria-label="البداية"><Icon n="house" /></a><span>/</span>{group && <><span>{group}</span><span>/</span></>}<span>{crumb}</span><Cities /></div>
-      <div className="body"><nav className="bar" aria-label="القائمة">{bar.map(([k, hue, icon, t]) => <a key={k} href={`#/${k}`} title={t} aria-current={on === k ? 'page' : undefined}><i className={hue}><Icon n={icon} /></i><span>{t}</span></a>)}<button onClick={logout}><i className="off"><Icon n="out" /></i><span>خروج</span></button></nav>
+      <div className="body"><nav className="side-menu" aria-label="القائمة">{sections}<button onClick={logout}>خروج</button></nav>
       <main>{view()}</main></div>
     </div>
     <div className="tabs">{tabs.map(([k, i, t]) => Link([k, i, { home: 'الرئيسية', sell: 'بيع' }[k] ?? t]))}<button onClick={() => setMenu(!menu)} aria-expanded={menu}><Icon n="more" /><span>المزيد</span></button></div>

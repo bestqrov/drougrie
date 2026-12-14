@@ -45,6 +45,7 @@ export function series(days, from, to) {
   return [...out.values()].map((d) => ({ ...d, profit: d.sales - d.cost, label: monthly ? d.id.split('-').reverse().join('/') : date(`${d.id}T12:00:00Z`) }));
 }
 function ticks(lo, hi) {
+  if (hi === lo) hi = lo + 10000; // لا مبيعات بعد: محور فارغ بدل قسمة على صفر
   const raw = (hi - lo) / 4 || 2500, p = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 2.5, 5, 10].find((m) => m * p >= raw) * p, out = [];
   for (let i = Math.floor(lo / step); i <= Math.ceil(hi / step); i++) out.push(i * step);
   return out;

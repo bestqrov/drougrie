@@ -52,6 +52,8 @@ export function createApp() {
   app.use('/api', api);
   api.use(express.json({ limit: '500kb' }), (_q, r, n) => { r.set('Cache-Control', 'no-store'); n(); }, A.loadUser);
 
+  // يستعملها Docker وCoolify لمعرفة أن الخادم متصل بالقاعدة
+  api.get('/health', async (_q, res) => { await col('settings').findOne({ _id: 'shop' }); res.json({ ok: true }); });
   // ---- الدخول ----
   api.get('/me', async (req, res) => res.json({
     user: req.user ? pick(req.user, ['_id', 'name', 'username', 'role', 'branch']) : null,

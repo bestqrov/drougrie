@@ -1,0 +1,10 @@
+.git
+.data
+.env
+.env.*
+node_modules
+client/dist
+test
+README.md
+Dockerfile
+.dockerignore

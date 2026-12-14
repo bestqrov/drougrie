@@ -4,9 +4,9 @@ import { tr } from './i18n/lang.js';
 import { print } from './docs.jsx';
 import { Donut, Gauge, Ring, Trend, ratio, series } from './charts.jsx';
 
-// ---------- التقارير ----------
-export function Home() {
-  const [per, setPer] = useState({ kind: 'today' });
+// ---------- لوحة القيادة: إحصائيات المحل كله ----------
+export function Home({ children }) {
+  const [per, setPer] = useState({ kind: 'month' });
   const q = useLoad(`/report?${range(per.kind, per.from, per.to)}`), r = q.data;
   // يوم واحد لا يكفي لرسم بياني، فنعرض معه آخر 14 يومًا.
   const oneDay = ['today', 'yesterday'].includes(per.kind);
@@ -14,7 +14,7 @@ export function Home() {
   const trend = useLoad(oneDay ? `/report?${recent}` : null);
   const span = new URLSearchParams(oneDay ? recent : range(per.kind, per.from, per.to)), src = oneDay ? trend.data : r;
   const rows = src && series(src.days, span.get('from'), span.get('to'));
-  return <Page title="التقارير" sub="المبيعات والأرباح والمصاريف ووضعية المحل" actions={<Period value={per} onChange={setPer} />}><State q={q}>{r && <Report r={r} rows={rows} title={oneDay ? 'آخر 14 يومًا' : 'الفترة المختارة'} />}</State></Page>;
+  return <Page title="لوحة القيادة" sub="المبيعات والأرباح والمصاريف ووضعية المحل" actions={<Period value={per} onChange={setPer} />}>{children}<State q={q}>{r && <Report r={r} rows={rows} title={oneDay ? 'آخر 14 يومًا' : 'الفترة المختارة'} />}</State></Page>;
 }
 function Report({ r, rows, title }) {
   const { branches } = useApp();
