@@ -796,4 +796,6 @@ export const FR = {
   "التسبيق أكبر من الباقي في الطلبية ({0} درهم)": "L'avance dépasse le reste de la commande ({0} DH)",
   "لهذه الطلبية تسبيق. يجب أن يلغي المدير الوصل {0} أولًا ليرجع المال إلى الزبون.": "Cette commande a une avance. L'administrateur doit d'abord annuler le reçu {0} pour rembourser le client.",
   "استُعمل هذا التسبيق في بون. ألغِ {0} أولًا.": "Cette avance est utilisée dans un BL. Annulez d'abord {0}.",
+  "هذا الرابط غير آمن، ولن يعمل الدخول منه.": "Ce lien n'est pas sécurisé : la connexion n'y fonctionnera pas.",
+  "افتح الموقع عبر HTTPS": "Ouvrir le site en HTTPS",
 };

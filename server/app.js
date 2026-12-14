@@ -47,7 +47,8 @@ function readProduct(b) {
 export function createApp() {
   const app = express();
   if (process.env.NODE_ENV === 'production') app.set('trust proxy', 1);
-  app.use(helmet({ contentSecurityPolicy: { directives: { 'img-src': ["'self'", 'data:'], 'style-src': ["'self'", "'unsafe-inline'"], 'upgrade-insecure-requests': process.env.NODE_ENV === 'production' ? [] : null } } }));
+  // بدون إلغاء upgrade-insecure-requests تظهر صفحة بيضاء عند فتح الموقع قبل تفعيل HTTPS
+  app.use(helmet({ contentSecurityPolicy: { directives: { 'img-src': ["'self'", 'data:'], 'style-src': ["'self'", "'unsafe-inline'"], 'upgrade-insecure-requests': null } } }));
   const api = express.Router();
   app.use('/api', api);
   api.use(express.json({ limit: '500kb' }), (_q, r, n) => { r.set('Cache-Control', 'no-store'); n(); }, A.loadUser);

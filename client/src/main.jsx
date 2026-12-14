@@ -110,10 +110,11 @@ function Login() {
   };
   const row = (icon, label, input, extra, hint) => <div className="entry"><label><Icon n={icon} /><span><small>{label}</small>{input}</span></label>{extra}{hint && <p>{hint}</p>}</div>;
   return <div className="gate"><svg className="waves" viewBox="0 0 1440 900" preserveAspectRatio="none" aria-hidden="true"><path d="M1440 130C1190 190 1130 330 1040 520S760 800 620 900H1440Z" /><path d="M0 700C130 560 330 530 500 610S760 820 800 900H0Z" /></svg>
-    <Langs /><form className="login" onSubmit={go}>
+    <Langs /><form className={`login ${first ? 'first' : ''}`} onSubmit={go}>
       <div className="mark"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M7 8h18v6H7zM13.5 14h5v11h-5z" /></svg></div>
       <h1>{first ? 'إعداد المحل لأول مرة' : 'تسجيل الدخول'}</h1>
       <p className="lead">{first ? 'أنشئ حساب المدير. يمكنك إضافة البائعين بعد ذلك من الإعدادات.' : 'تسيير المخزون والمبيعات والكريدي'}</p>
+      {setup?.needsKey && !window.isSecureContext && <p className="error" role="alert">هذا الرابط غير آمن، ولن يعمل الدخول منه. <a href={`https://${location.host}${location.pathname}`}>افتح الموقع عبر HTTPS</a></p>}
       {first && <>{row('house', 'اسم المحل', inp('shopName'))}{row('user', 'اسمك', inp('name'))}</>}
       {row('user', 'اسم المستخدم', inp('username', { dir: 'ltr', autoComplete: 'username', autoCapitalize: 'none', spellCheck: false }))}
       {row('lock', 'كلمة السر', inp('password', { type: seen ? 'text' : 'password', dir: 'ltr', autoCapitalize: 'none', spellCheck: false, minLength: first ? 8 : undefined, autoComplete: first ? 'new-password' : 'current-password' }),
