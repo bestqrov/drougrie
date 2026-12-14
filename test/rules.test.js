@@ -1,0 +1,287 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { MongoClient } from 'mongodb';
+import { startMongo } from '../scripts/mongo.js';
+import { connect, close, col } from '../server/db.js';
+import { createApp } from '../server/app.js';
+import { importCatalogue } from '../scripts/import-catalogue.js';
+import { dirhams } from '../client/src/words.js';
+
+let mongo, server, base, admin, seller;
+function client(branch = 'marrakech') {
+  let cookie = '';
+  return async (method, path, body, key) => {
+    const r = await fetch(base + path, { method, headers: { cookie, 'x-branch': branch, ...(body ? { 'content-type': 'application/json' } : {}), ...(key ? { 'idempotency-key': key } : {}) }, body: body && JSON.stringify(body) });
+    if (r.headers.get('set-cookie')) cookie = r.headers.get('set-cookie').split(';')[0];
+    return { status: r.status, ...(await r.json().then((d) => ({ d }))) };
+  };
+}
+const ok = (r) => { assert.equal(r.status, 200, JSON.stringify(r.d)); return r.d; };
+const bad = (r, status) => { assert.equal(r.status, status, JSON.stringify(r.d)); return r.d.error; };
+let n = 0;
+const mk = async (o = {}) => ok(await admin('POST', '/products', { name: `p${++n}`, baseUnit: 'حبة', units: [], price: 2000, ...o }))._id;
+const prod = async (id) => ok(await admin('GET', '/products')).find((p) => p._id === id);
+const report = async () => ok(await admin('GET', '/report'));
+const party = async (kind, o = {}) => ok(await admin('POST', '/parties', { kind, name: `x${++n}`, ...o }))._id;
+const balance = async (id) => ok(await admin('GET', `/parties/${id}`)).party.balance;
+
+before(async () => {
+  mongo = await startMongo();
+  await connect(mongo.getUri(), 'test');
+  server = createApp().listen(0);
+  base = `http://127.0.0.1:${server.address().port}/api`;
+  admin = client(); seller = client();
+  ok(await admin('POST', '/setup', { name: 'مدير', username: 'boss', password: 'password1' }));
+  ok(await admin('POST', '/users', { name: 'بائع', username: 'sel', password: 'password2', role: 'seller', branch: 'marrakech' }));
+  ok(await seller('POST', '/login', { username: 'sel', password: 'password2' }));
+  ok(await admin('POST', '/cash/move', { type: 'cash_in', amount: 10000000, account: 'cash' }));
+}, { timeout: 600000 });
+after(async () => { server?.close(); server?.closeAllConnections(); await close(); await mongo?.stop(); });
+
+test('1+2+5: الفواتير تؤثر على المخزون والربح بالمتوسط المرجح', async () => {
+  const s = await party('supplier'), id = await mk();
+  for (const price of [1000, 2000]) ok(await admin('POST', '/purchases', { partyId: s, paid: 0, lines: [{ productId: id, unit: 'حبة', qty: 10000, price }] }));
+  assert.deepEqual([(await prod(id)).qty, (await prod(id)).value], [20000, 30000]);
+  const b = (await report()).totals;
+  ok(await admin('POST', '/sales', { paid: 10000, lines: [{ productId: id, unit: 'حبة', qty: 5000 }] }));
+  const a = (await report()).totals;
+  assert.equal(a.sales - b.sales, 10000);
+  assert.equal(a.cost - b.cost, 7500); // 5 × 15 درهم، وليس آخر ثمن 20
+  assert.equal((await prod(id)).qty, 15000);
+  assert.equal(await balance(s), 30000);
+});
+
+test('6: الكريدي يُحسب مبيعًا دون صندوق، والأداء الجزئي تحصيل مستقل', async () => {
+  const id = await mk({ price: 100000, qty: 1000, cost: 70000 }), c = await party('customer');
+  const r0 = await report();
+  ok(await seller('POST', '/sales', { partyId: c, paid: 0, lines: [{ productId: id, unit: 'حبة', qty: 1000 }] }));
+  const r1 = await report();
+  assert.equal(r1.totals.sales - r0.totals.sales, 100000);
+  assert.equal(r1.cash, r0.cash);
+  ok(await seller('POST', '/payments', { kind: 'customer', partyId: c, amount: 40000 }));
+  const r2 = await report();
+  assert.equal(r2.totals.sales, r1.totals.sales);
+  assert.equal(r2.totals.cost, r1.totals.cost);
+  assert.equal(r2.cash - r1.cash, 40000);
+  assert.equal(await balance(c), 60000);
+  bad(await seller('POST', '/payments', { kind: 'customer', partyId: c, amount: 60001 }), 400);
+});
+
+test('3: الإلغاء عملية عكسية موثقة تعيد كل الأرصدة، مرة واحدة فقط', async () => {
+  const id = await mk({ qty: 10000, cost: 1000 }), c = await party('customer');
+  const r0 = await report();
+  const s = ok(await admin('POST', '/sales', { partyId: c, paid: 1000, discount: 500, lines: [{ productId: id, unit: 'حبة', qty: 3000 }] }));
+  bad(await admin('POST', `/docs/${s._id}/cancel`, {}), 400);
+  const [x, y] = await Promise.all([1, 2].map(() => admin('POST', `/docs/${s._id}/cancel`, { reason: 'خطأ' })));
+  assert.deepEqual([x.status, y.status].sort(), [200, 409]);
+  const r1 = await report(), p = await prod(id);
+  for (const k of ['sales', 'cost', 'other']) assert.equal(r1.totals[k], r0.totals[k]);
+  assert.equal(r1.cash, r0.cash);
+  assert.deepEqual([p.qty, p.value, await balance(c)], [10000, 10000, 0]);
+  const d = ok(await admin('GET', `/docs/${s._id}`));
+  assert.equal(d.status, 'cancelled');
+  assert.match(d.cancelledBy.number, /^AN-/);
+});
+
+test('المرتجعات: لا تتجاوز المباع، والتخفيض موزع بالضبط', async () => {
+  const id = await mk({ qty: 10000, cost: 999 }), c = await party('customer');
+  const s = ok(await admin('POST', '/sales', { partyId: c, paid: 0, discount: 100, lines: [{ productId: id, unit: 'حبة', qty: 3000 }] }));
+  for (let i = 0; i < 3; i++) ok(await admin('POST', `/docs/${s._id}/return`, { paid: 0, lines: [{ index: 0, qty: 1000 }] }));
+  bad(await admin('POST', `/docs/${s._id}/return`, { paid: 0, lines: [{ index: 0, qty: 1000 }] }), 400);
+  assert.equal(await balance(c), 0);
+  assert.deepEqual([(await prod(id)).qty, (await prod(id)).value], [10000, 9990]);
+  bad(await admin('POST', `/docs/${s._id}/cancel`, { reason: 'x' }), 409);
+});
+
+test('إلغاء شراء بعد البيع منه: النتيجة المالية تبقى متوازنة', async () => {
+  const s = await party('supplier'), id = await mk();
+  const buy = async (price) => ok(await admin('POST', '/purchases', { partyId: s, paid: 0, lines: [{ productId: id, unit: 'حبة', qty: 10000, price }] }));
+  const r0 = await report();
+  await buy(1000); const second = await buy(2000);
+  ok(await admin('POST', '/sales', { paid: 20000, lines: [{ productId: id, unit: 'حبة', qty: 10000 }] }));
+  ok(await admin('POST', `/docs/${second._id}/cancel`, { reason: 'خطأ' }));
+  const r1 = await report(), net = (r) => r.totals.sales - r.totals.cost + r.totals.other;
+  assert.equal(net(r1) - net(r0), 10000); // بيع 200 − شراء 100
+  assert.deepEqual([(await prod(id)).qty, (await prod(id)).value], [0, 0]);
+});
+
+test('4: كل تعديل مسجل بالقيمة القديمة والجديدة', async () => {
+  const id = await mk();
+  ok(await admin('PUT', `/products/${id}`, { name: 'معدل', baseUnit: 'حبة', units: [], price: 3333 }));
+  const e = ok(await admin('GET', '/audit')).rows[0];
+  assert.deepEqual([e.before.price, e.after.price, e.user.name], [2000, 3333, 'مدير']);
+});
+
+test('7: كميات عشرية وتحويل الوحدات', async () => {
+  const id = await mk({ baseUnit: 'متر', price: 350, units: [{ name: 'لفة', factor: 100000, price: 30000 }], qty: 200000, cost: 200 });
+  ok(await admin('POST', '/sales', { paid: 875, lines: [{ productId: id, unit: 'متر', qty: 2500 }] }));
+  ok(await admin('POST', '/sales', { paid: 30000, lines: [{ productId: id, unit: 'لفة', qty: 1000 }] }));
+  assert.equal((await prod(id)).qty, 97500);
+  bad(await admin('POST', '/sales', { paid: 15000, lines: [{ productId: id, unit: 'لفة', qty: 500 }] }), 400);
+  bad(await admin('PUT', `/products/${id}`, { name: 'x', baseUnit: 'كيلو', units: [], price: 1 }), 409);
+});
+
+test('8: منتج له حركات لا يُحذف، ويُعطَّل', async () => {
+  const id = await mk({ qty: 1000, cost: 100 }), free = await mk();
+  bad(await admin('DELETE', `/products/${id}`), 409);
+  assert.ok(await prod(id));
+  ok(await admin('DELETE', `/products/${free}`));
+  ok(await admin('PUT', `/products/${id}`, { name: 'off', baseUnit: 'حبة', units: [], price: 2000, active: false }));
+  bad(await admin('POST', '/sales', { paid: 2000, lines: [{ productId: id, unit: 'حبة', qty: 1000 }] }), 409);
+});
+
+test('9: صلاحيات البائع', async () => {
+  const id = await mk({ qty: 10000, cost: 100 }), line = { productId: id, unit: 'حبة', qty: 1000 };
+  for (const p of ['/report', '/cash', '/audit', '/users', '/backup', '/parties?kind=supplier', '/docs?types=purchase']) bad(await seller('GET', p), 403);
+  bad(await seller('POST', '/expenses', { category: 'الماء', amount: 100 }), 403);
+  bad(await seller('POST', '/sales', { paid: 1, lines: [{ ...line, price: 1 }] }), 403);
+  bad(await seller('POST', '/sales', { paid: 1000, discount: 1000, lines: [line] }), 403);
+  const s = ok(await seller('POST', '/sales', { paid: 2000, lines: [line] }));
+  bad(await seller('POST', `/docs/${s._id}/cancel`, { reason: 'x' }), 403);
+  const d = ok(await seller('GET', `/docs/${s._id}`));
+  assert.equal(d.r, undefined); assert.equal(d.lines[0].cost, undefined);
+  assert.equal(ok(await seller('GET', '/products'))[0].value, undefined);
+  bad(await client()('GET', '/products'), 401);
+  const token = ok(await admin('GET', `/docs/${s._id}`)).token;
+  assert.ok(!JSON.stringify(ok(await client()('GET', `/public/invoice/${token}`))).includes('cost'));
+});
+
+test('10: أرقام فريدة تحت الضغط، ولا بيع فوق المخزون، ولا تكرار لنفس الطلب', async () => {
+  const id = await mk({ qty: 8000, cost: 100 }), b = { paid: 2000, lines: [{ productId: id, unit: 'حبة', qty: 1000 }] };
+  const rs = await Promise.all(Array.from({ length: 12 }, () => seller('POST', '/sales', b)));
+  const good = rs.filter((r) => r.status === 200);
+  assert.equal(good.length, 8);
+  assert.ok(rs.every((r) => [200, 409].includes(r.status)));
+  assert.equal(new Set(good.map((r) => r.d.number)).size, 8);
+  const id2 = await mk({ qty: 8000, cost: 100 }); b.lines[0].productId = id2;
+  const [x, y] = await Promise.all([1, 2].map(() => seller('POST', '/sales', b, 'same-key')));
+  assert.equal(ok(x).number, ok(y).number);
+  assert.equal((await prod(id2)).qty, 7000);
+});
+
+test('سقف الكريدي، الصندوق لا ينزل تحت الصفر، والإغلاق يسجل الفرق', async () => {
+  const id = await mk({ qty: 10000, cost: 100 }), c = await party('customer', { creditLimit: 3000 }), line = { productId: id, unit: 'حبة', qty: 1000 };
+  ok(await seller('POST', '/sales', { partyId: c, paid: 0, lines: [line] }));
+  bad(await seller('POST', '/sales', { partyId: c, paid: 0, lines: [line] }), 409);
+  bad(await seller('POST', '/sales', { paid: 0, lines: [line] }), 400);
+  bad(await admin('POST', '/expenses', { category: 'الكراء', amount: 999999999 }), 409);
+  const { cash } = await report();
+  const cl = ok(await admin('POST', '/cash/close', { counted: cash - 500 }));
+  assert.equal(ok(await admin('GET', `/docs/${cl._id}`)).diff, -500);
+  assert.equal((await report()).cash, cash - 500);
+});
+
+test('المدن: مخزون وصندوق وزبائن كل مدينة مستقلون', async () => {
+  const aga = client('agadir'), all = client(''), sel2 = client('marrakech'); // البائع يرسل مدينة أخرى ويُتجاهل ذلك
+  for (const c of [aga, all]) ok(await c('POST', '/login', { username: 'boss', password: 'password1' }));
+  bad(await admin('POST', '/users', { name: 'x', username: 'nocity', password: 'password3', role: 'seller' }), 400);
+  ok(await admin('POST', '/users', { name: 'بائع أكادير', username: 'aga', password: 'password3', role: 'seller', branch: 'agadir' }));
+  ok(await sel2('POST', '/login', { username: 'aga', password: 'password3' }));
+  const id = await mk({ qty: 10000, cost: 1000 }), line = { productId: id, unit: 'حبة', qty: 1000 }, body = { paid: 2000, lines: [line] };
+  const seen = async (c) => ok(await c('GET', '/products')).find((p) => p._id === id);
+  assert.equal((await seen(sel2)).qty, 0); assert.equal((await seen(sel2)).byBranch, undefined);
+  bad(await sel2('POST', '/sales', body), 409);
+  bad(await sel2('POST', '/sales', { ...body, branch: 'marrakech' }), 409);
+  bad(await all('POST', '/sales', body), 400); // «الكل» لا تكفي لتسجيل عملية
+
+  // النقل: نفس التكلفة، بلا أثر على النتيجة
+  const before = ok(await all('GET', '/report'));
+  bad(await seller('POST', '/stock/transfer', { from: 'marrakech', to: 'agadir', lines: [line] }), 403);
+  bad(await admin('POST', '/stock/transfer', { from: 'agadir', to: 'marrakech', lines: [line] }), 409);
+  const t = ok(await all('POST', '/stock/transfer', { from: 'marrakech', to: 'agadir', lines: [{ ...line, qty: 4000 }] }));
+  const after = ok(await all('GET', '/report'));
+  assert.deepEqual(after.totals, before.totals); assert.equal(after.stockValue, before.stockValue);
+  assert.deepEqual((await seen(all)).byBranch, { marrakech: 6000, agadir: 4000 });
+  assert.deepEqual([(await seen(aga)).qty, (await seen(aga)).value], [4000, 4000]);
+  for (const c of [admin, aga]) assert.ok(ok(await c('GET', '/docs?types=stock_transfer')).rows.some((d) => d._id === t._id));
+
+  // بيع أكادير يدخل صندوق أكادير فقط، ولا يراه بائع مراكش
+  const mar = (await report()).cash, s = ok(await sel2('POST', '/sales', body));
+  assert.equal((await report()).cash, mar);
+  assert.equal(ok(await aga('GET', '/cash')).cash, 2000);
+  assert.equal((await seen(admin)).qty, 6000);
+  bad(await seller('GET', `/docs/${s._id}`), 404); ok(await sel2('GET', `/docs/${s._id}`));
+  assert.ok(!ok(await seller('GET', '/docs?types=sale')).rows.some((d) => d._id === s._id));
+
+  // زبائن وديون
+  const c = ok(await sel2('POST', '/parties', { kind: 'customer', name: 'زبون أكادير' }))._id;
+  ok(await sel2('POST', '/sales', { ...body, paid: 0, partyId: c }));
+  bad(await seller('GET', `/parties/${c}`), 404);
+  bad(await seller('POST', '/payments', { kind: 'customer', partyId: c, amount: 100 }), 404);
+  bad(await seller('POST', '/sales', { ...body, paid: 0, partyId: c }), 404);
+  assert.ok(!ok(await seller('GET', '/parties?kind=customer')).some((p) => p._id === c));
+  ok(await admin('POST', '/payments', { kind: 'customer', partyId: c, amount: 500 })); // المدير من مراكش: يدخل صندوق أكادير
+  assert.equal(ok(await aga('GET', '/cash')).cash, 2500);
+  ok(await admin('POST', `/docs/${s._id}/cancel`, { reason: 'خطأ' })); // الإلغاء يرجع إلى مدينة البيع
+  assert.equal((await seen(aga)).qty, 3000); assert.equal((await seen(admin)).qty, 6000);
+  assert.equal(ok(await aga('GET', '/cash')).cash, 500);
+});
+
+test('فاتورة شراء واحدة توزع السلعة على مدينتين', async () => {
+  const aga = client('agadir'), all = client('');
+  for (const c of [aga, all]) ok(await c('POST', '/login', { username: 'boss', password: 'password1' }));
+  const s = await party('supplier'), id = await mk(), debt = () => balance(s);
+  const at = async (c) => { const p = ok(await c('GET', '/products')).find((x) => x._id === id); return [p.qty, p.value]; };
+  const cash = async (c) => ok(await c('GET', '/cash')).cash, m0 = await cash(admin), a0 = await cash(aga);
+  const line = (branch, qty) => ({ productId: id, unit: 'حبة', qty, price: 1000, branch });
+  bad(await all('POST', '/purchases', { partyId: s, paid: 0, branch: 'marrakech', lines: [line('casa', 1000)] }), 400);
+  bad(await all('POST', '/purchases', { partyId: s, paid: 0, branch: 'marrakech', supplierDate: '2026-99-99', lines: [line('agadir', 1000)] }), 400);
+  bad(await seller('POST', '/purchases', { partyId: s, paid: 0, lines: [line('marrakech', 1000)] }), 403);
+  const d = ok(await all('POST', '/purchases', { partyId: s, paid: 30000, discount: 10000, branch: 'marrakech', supplierDate: '2026-12-01', lines: [line('marrakech', 60000), line('agadir', 40000)] }));
+  assert.deepEqual([await at(admin), await at(aga)], [[60000, 54000], [40000, 36000]]); // 100×10 ناقص 100 درهم موزعة
+  assert.deepEqual([await cash(admin), await cash(aga), await debt()], [m0 - 30000, a0, 60000]); // المال من مراكش فقط
+  for (const c of [admin, aga]) assert.ok(ok(await c('GET', '/docs?types=purchase')).rows.some((x) => x._id === d._id));
+  const r = ok(await all('POST', `/docs/${d._id}/return`, { paid: 0, lines: [{ index: 1, qty: 10000 }] })); // الإرجاع من أكادير
+  assert.deepEqual([await at(admin), await at(aga), await debt()], [[60000, 54000], [30000, 27000], 51000]);
+  assert.equal(ok(await all('GET', `/docs/${r._id}`)).lines[0].branch, 'agadir');
+  const d2 = ok(await all('POST', '/purchases', { partyId: s, paid: 0, branch: 'agadir', lines: [line('marrakech', 1000), line('agadir', 2000)] }));
+  ok(await all('POST', `/docs/${d2._id}/cancel`, { reason: 'خطأ' }));
+  assert.deepEqual([(await at(admin))[0], (await at(aga))[0], await debt()], [60000, 30000, 51000]);
+});
+
+test('المالية: حركات الصندوق والبنك منفصلة', async () => {
+  const c0 = ok(await admin('GET', '/cash?account=cash')), b0 = ok(await admin('GET', '/cash?account=bank'));
+  ok(await admin('POST', '/cash/move', { type: 'transfer', amount: 1500, account: 'cash' }));
+  const c1 = ok(await admin('GET', '/cash?account=cash')), b1 = ok(await admin('GET', '/cash?account=bank'));
+  assert.deepEqual([c1.out - c0.out, c1.in - c0.in, b1.in - b0.in, b1.bank - b0.bank, c1.cash - c0.cash], [-1500, 0, 1500, 1500, -1500]);
+  assert.ok(b1.moves.length && b1.moves.every((m) => m.account === 'bank') && c1.moves.every((m) => m.account === 'cash'));
+  bad(await admin('GET', '/cash?account=x'), 400);
+  bad(await seller('GET', '/cash?account=bank'), 403);
+});
+
+test('بيانات ما قبل المدن تنتقل إلى مراكش مرة واحدة', async () => {
+  const name = 'legacy', db = new MongoClient(mongo.getUri()); await db.connect();
+  const d = db.db(name);
+  await d.collection('products').insertOne({ name: 'قديم', qty: 5000, value: 700 });
+  await d.collection('accounts').insertMany([{ _id: 'cash', balance: 900 }, { _id: 'bank', balance: 50 }]);
+  await d.collection('docs').insertOne({ type: 'sale', number: 'FV-1' });
+  for (let i = 0; i < 2; i++) { await close(); await connect(mongo.getUri(), name); }
+  const p = await col('products').findOne({});
+  assert.deepEqual([p.stock, p.qty], [{ marrakech: { qty: 5000, value: 700 } }, undefined]);
+  assert.deepEqual(Object.fromEntries((await col('accounts').find().toArray()).map((a) => [a._id, a.balance])), { 'marrakech:cash': 900, 'marrakech:bank': 50, 'agadir:cash': 0, 'agadir:bank': 0 });
+  assert.equal((await col('docs').findOne({})).branch, 'marrakech');
+  await close(); await connect(mongo.getUri(), 'test'); await db.close();
+});
+
+test('مجموع الحركات يساوي الأرصدة دائمًا', async () => {
+  const sum = async (c, by, f) => Object.fromEntries((await col(c).aggregate([{ $group: { _id: by.length > 1 ? { $concat: by.flatMap((k, i) => [...(i ? [':'] : []), { $toString: `$${k}` }]) } : `$${by[0]}`, s: { $sum: `$${f}` } } }]).toArray()).map((x) => [x._id, x.s]));
+  const q = await sum('stockMoves', ['branch', 'productId'], 'qty'), v = await sum('stockMoves', ['branch', 'productId'], 'value'), b = await sum('partyMoves', ['partyId'], 'amount'), a = await sum('cashMoves', ['branch', 'account'], 'amount');
+  for (const p of await col('products').find().toArray()) for (const b of ['marrakech', 'agadir']) assert.deepEqual([p.stock[b]?.qty ?? 0, p.stock[b]?.value ?? 0], [q[`${b}:${p._id}`] ?? 0, v[`${b}:${p._id}`] ?? 0]);
+  for (const p of await col('parties').find().toArray()) assert.equal(p.balance, b[p._id] ?? 0);
+  for (const p of await col('accounts').find().toArray()) assert.equal(p.balance, a[p._id] ?? 0);
+});
+
+test('المبلغ بالحروف الفرنسية', () => {
+  for (const [n, w] of [[379500, 'trois mille sept cent quatre-vingt-quinze dirhams'], [100, 'un dirham'], [8000, 'quatre-vingts dirhams'], [20000, 'deux cents dirhams'], [7100, 'soixante et onze dirhams'], [9100, 'quatre-vingt-onze dirhams'], [2105, 'vingt et un dirhams et cinq centimes'], [8000000, 'quatre-vingt mille dirhams'], [100000, 'mille dirhams'], [20000000, 'deux cent mille dirhams'], [100000000, 'un million de dirhams'], [50, 'zéro dirham et cinquante centimes']]) assert.equal(dirhams(n), w);
+});
+
+test('المرجع: فريد، يظهر في البون، والاستيراد لا يكرر', async () => {
+  const id = await mk({ ref: 'SIL NR', qty: 1000, cost: 100 });
+  bad(await admin('POST', '/products', { name: 'x', baseUnit: 'حبة', units: [], price: 1, ref: 'SIL NR' }), 409);
+  await mk(); await mk(); // بدون مرجع: لا تعارض
+  const d = ok(await admin('GET', `/docs/${ok(await admin('POST', '/sales', { paid: 2000, lines: [{ productId: id, unit: 'حبة', qty: 1000 }] }))._id}`));
+  assert.match(d.number, /^BL-\d{4}-\d{5}$/); assert.equal(d.lines[0].ref, 'SIL NR');
+  assert.deepEqual(await importCatalogue(), { added: 38, skipped: 1 });
+  assert.deepEqual(await importCatalogue(), { added: 0, skipped: 39 });
+  assert.equal(ok(await admin('GET', '/products')).find((p) => p.ref === 'R-L-M').price, 105);
+});

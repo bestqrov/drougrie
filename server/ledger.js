@@ -1,0 +1,289 @@
+// قلب النظام: كل الأرصدة (مخزون، ديون، صندوق) لا تتغير إلا عبر حركات مسجلة هنا.
+import { randomBytes } from 'node:crypto';
+import { col } from './db.js';
+import { fail, int, str, oid, oneOf, mulDiv, netTotals, yearOf, stockOf, BRANCHES, BRANCH_IDS } from './util.js';
+
+export const WHOLE_UNITS = ['حبة', 'صندوق', 'كيس', 'علبة', 'لفة'];
+export const UNITS = [...WHOLE_UNITS, 'متر', 'كيلو', 'لتر'];
+export const EXPENSES = ['الكراء', 'الكهرباء', 'الماء', 'النقل', 'الأجور', 'الصيانة', 'أخرى'];
+const PREFIX = { sale: 'BL', sale_return: 'RV', purchase: 'FA', purchase_return: 'RA', payment_in: 'RC', payment_out: 'PF', expense: 'DP', cash_in: 'DE', cash_out: 'RT', transfer: 'TR', stock_transfer: 'TS', adjust: 'INV', closing: 'CL', cancel: 'AN' };
+const ACCOUNTS = ['cash', 'bank'];
+const dh = (c) => (c / 100).toFixed(2);
+
+export async function audit(ctx, action, label, before = null, after = null) {
+  await col('audit').insertOne({ at: ctx.at, user: ctx.user, action, label, before, after }, { session: ctx.session });
+}
+
+// البائع مقيد دائمًا بمدينته مهما أرسل المتصفح؛ المدير يختار المدينة.
+export function branchOf(ctx, input = {}) {
+  const b = ctx.role === 'admin' ? input.branch ?? ctx.branch : ctx.branch;
+  if (!BRANCH_IDS.includes(b)) fail('اختر المدينة أولًا');
+  return b;
+}
+
+async function createDoc(ctx, type, data) {
+  const year = yearOf(ctx.at);
+  const { seq } = await col('counters').findOneAndUpdate({ _id: `${type}-${year}` }, { $inc: { seq: 1 } }, { upsert: true, returnDocument: 'after', session: ctx.session });
+  // r: أثر العملية على النتيجة المالية (مستقل عن حركة النقود)
+  const { r, ...rest } = data;
+  const doc = { type, number: `${PREFIX[type]}-${year}-${String(seq).padStart(5, '0')}`, status: 'confirmed', at: ctx.at, user: ctx.user, ...rest, r: { sales: 0, cost: 0, expense: 0, other: 0, ...r } };
+  doc._id = (await col('docs').insertOne(doc, { session: ctx.session })).insertedId;
+  return doc;
+}
+const refOf = (doc) => ({ branch: doc.branch, docId: doc._id, number: doc.number, kind: doc.type, at: doc.at, user: doc.user });
+
+async function moveStock(ctx, branch, productId, qty, value) {
+  const p = await col('products').findOne({ _id: productId }, { session: ctx.session });
+  if (!p) fail('المنتج غير موجود', 404);
+  const s = stockOf(p, branch);
+  if (qty < 0) {
+    const out = -qty;
+    if (out > s.qty) fail(`المخزون غير كافٍ في ${BRANCHES[branch]}: ${p.name} (المتوفر ${s.qty / 1000} ${p.baseUnit})`, 409);
+    // متوسط التكلفة المرجح؛ خروج آخر كمية يُخرج كل القيمة المتبقية
+    value = -(out === s.qty ? s.value : mulDiv(s.value, out, s.qty));
+  }
+  const after = { qty: s.qty + qty, value: s.value + value };
+  await col('products').updateOne({ _id: productId }, { $set: { [`stock.${branch}`]: after } }, { session: ctx.session });
+  return { branch, productId, name: p.name, qty, value, qtyAfter: after.qty };
+}
+const saveStock = (ctx, doc, moves) => moves.length && col('stockMoves').insertMany(moves.map((m) => ({ ...refOf(doc), ...m })), { session: ctx.session });
+
+async function moveCash(ctx, doc, account, amount) {
+  if (!amount) return;
+  const a = await col('accounts').findOneAndUpdate({ _id: `${doc.branch}:${account}` }, { $inc: { balance: amount } }, { returnDocument: 'after', session: ctx.session });
+  if (account === 'cash' && amount < 0 && a.balance < 0) fail(`رصيد صندوق ${BRANCHES[doc.branch]} غير كافٍ (المتوفر ${dh(a.balance - amount)} درهم)`, 409);
+  await col('cashMoves').insertOne({ account, amount, after: a.balance, note: doc.note || doc.category || doc.party?.name || '', ...refOf(doc) }, { session: ctx.session });
+}
+// amount موجب = زيادة الدين (على الزبون لنا، أو علينا للمورد)
+async function moveParty(ctx, doc, partyId, amount) {
+  if (!amount) return;
+  const p = await col('parties').findOneAndUpdate({ _id: partyId }, { $inc: { balance: amount } }, { returnDocument: 'after', session: ctx.session });
+  await col('partyMoves').insertOne({ partyId, amount, after: p.balance, note: doc.note || '', ...refOf(doc) }, { session: ctx.session });
+}
+async function getParty(ctx, id, kind, branch) {
+  const p = await col('parties').findOne({ _id: oid(id), kind, ...(branch && { branch }) }, { session: ctx.session });
+  if (!p) fail(kind === 'customer' ? 'الزبون غير موجود' : 'المورد غير موجود', 404);
+  return p;
+}
+const partyRef = (p) => p && { _id: p._id, name: p.name, phone: p.phone, ice: p.ice };
+
+function checkQty(qty, unit) {
+  int(qty, 'الكمية', 1, 1e9);
+  if (WHOLE_UNITS.includes(unit) && qty % 1000) fail(`الكمية بوحدة "${unit}" يجب أن تكون عددًا صحيحًا`);
+}
+async function readLines(ctx, input, priceOf) {
+  if (!Array.isArray(input) || !input.length || input.length > 200) fail('أضف منتجًا واحدًا على الأقل');
+  const lines = [];
+  for (const l of input) {
+    const p = await col('products').findOne({ _id: oid(l?.productId) }, { session: ctx.session });
+    if (!p) fail('المنتج غير موجود', 404);
+    if (!p.active) fail(`المنتج معطل: ${p.name}`, 409);
+    const u = l.unit === p.baseUnit ? { name: p.baseUnit, factor: 1000, price: p.price } : p.units.find((x) => x.name === l.unit);
+    if (!u) fail(`وحدة غير معروفة للمنتج ${p.name}`);
+    checkQty(l.qty, u.name);
+    const price = priceOf(l, u, p);
+    const baseQty = mulDiv(l.qty, u.factor, 1000);
+    if (baseQty < 1) fail(`الكمية صغيرة جدًا: ${p.name}`);
+    lines.push({ productId: p._id, ref: p.ref ?? '', name: p.name, unit: u.name, baseUnit: p.baseUnit, qty: l.qty, baseQty, price, total: mulDiv(l.qty, price, 1000), retQty: 0, retNet: 0, retCost: 0 });
+  }
+  return lines;
+}
+function totals(lines, input) {
+  const subtotal = lines.reduce((s, l) => s + l.total, 0);
+  const discount = int(input.discount ?? 0, 'التخفيض', 0, subtotal);
+  netTotals(lines.map((l) => l.total), discount).forEach((n, i) => { lines[i].net = n; });
+  const total = subtotal - discount;
+  const paid = int(input.paid, 'المبلغ المؤدى');
+  if (paid > total) fail('المبلغ المؤدى أكبر من مجموع الفاتورة');
+  return { subtotal, discount, total, paid, account: oneOf(input.account ?? 'cash', ACCOUNTS, 'طريقة الأداء'), note: str(input.note, 'الملاحظة', { max: 500 }) };
+}
+
+export async function sale(ctx, input) {
+  const admin = ctx.role === 'admin', branch = branchOf(ctx, input);
+  // البائع ملزم بالثمن المسجل؛ المدير وحده يغيره
+  const lines = await readLines(ctx, input.lines, (l, u) => {
+    const price = l.price === undefined ? u.price : int(l.price, 'الثمن');
+    if (!admin && price !== u.price) fail('تغير الثمن المسجل أو ليست لديك صلاحية تعديله. حدّث الصفحة.', 403);
+    return price;
+  });
+  const t = totals(lines, input);
+  if (!admin) {
+    const { maxDiscount } = await col('settings').findOne({ _id: 'shop' }, { session: ctx.session });
+    if (t.discount * 100 > t.subtotal * maxDiscount) fail(`أقصى تخفيض مسموح للبائع هو ${maxDiscount}%`, 403);
+  }
+  const due = t.total - t.paid;
+  const party = input.partyId ? await getParty(ctx, input.partyId, 'customer', branch) : null;
+  if (due && !party) fail('اختر الزبون لتسجيل البيع بالكريدي');
+  if (party && !party.active) fail('حساب الزبون معطل', 409);
+  if (due && party.creditLimit && party.balance + due > party.creditLimit) fail(`تجاوز سقف الكريدي للزبون (${dh(party.creditLimit)} درهم، دينه الحالي ${dh(party.balance)})`, 409);
+  const moves = [];
+  for (const l of lines) { const m = await moveStock(ctx, branch, l.productId, -l.baseQty); l.cost = -m.value; moves.push(m); }
+  const doc = await createDoc(ctx, 'sale', { branch, party: partyRef(party), lines, ...t, balanceAfter: party ? party.balance + due : 0, token: randomBytes(16).toString('hex'), r: { sales: t.total, cost: lines.reduce((s, l) => s + l.cost, 0) } });
+  await saveStock(ctx, doc, moves);
+  await moveCash(ctx, doc, t.account, t.paid);
+  if (party) await moveParty(ctx, doc, party._id, due);
+  await audit(ctx, 'بيع', `${doc.number} — ${dh(t.total)} درهم`);
+  return { _id: doc._id, number: doc.number };
+}
+
+export async function purchase(ctx, input) {
+  const branch = branchOf(ctx, input), party = await getParty(ctx, input.partyId, 'supplier');
+  const lines = await readLines(ctx, input.lines, (l) => int(l.price, 'ثمن الشراء'));
+  // كل سطر يدخل إلى مدينته؛ branch الفاتورة هي المدينة التي خرج منها المال
+  lines.forEach((l, i) => { l.branch = oneOf(input.lines[i].branch ?? branch, BRANCH_IDS, 'المدينة'); });
+  const supplierDate = str(input.supplierDate, 'تاريخ الفاتورة', { max: 10 });
+  if (supplierDate && (!/^\d{4}-\d{2}-\d{2}$/.test(supplierDate) || isNaN(new Date(supplierDate)))) fail('تاريخ الفاتورة غير صحيح');
+  const t = totals(lines, input);
+  const moves = [];
+  for (const l of lines) { l.cost = l.net; moves.push(await moveStock(ctx, l.branch, l.productId, l.baseQty, l.net)); }
+  const doc = await createDoc(ctx, 'purchase', { branch, party: partyRef(party), supplierRef: str(input.supplierRef, 'رقم فاتورة المورد'), supplierDate, lines, ...t });
+  await saveStock(ctx, doc, moves);
+  await moveCash(ctx, doc, t.account, -t.paid);
+  await moveParty(ctx, doc, party._id, t.total - t.paid);
+  await audit(ctx, 'شراء', `${doc.number} — ${dh(t.total)} درهم`);
+  return { _id: doc._id, number: doc.number };
+}
+
+export async function returnDoc(ctx, id, input) {
+  const orig = await col('docs').findOne({ _id: oid(id) }, { session: ctx.session });
+  if (!orig || !['sale', 'purchase'].includes(orig.type)) fail('الفاتورة غير موجودة', 404);
+  if (orig.status !== 'confirmed') fail('الفاتورة ملغاة', 409);
+  if (!Array.isArray(input.lines)) fail('حدد الكميات المرتجعة');
+  const isSale = orig.type === 'sale';
+  const lines = [], moves = [], seen = new Set();
+  for (const { index, qty } of input.lines) {
+    int(index, 'السطر', 0, orig.lines.length - 1);
+    if (seen.has(index)) fail('سطر مكرر');
+    seen.add(index);
+    const l = orig.lines[index];
+    checkQty(qty, l.unit);
+    if (qty > l.qty - l.retQty) fail(`الكمية المرتجعة أكبر من المتبقي: ${l.name}`);
+    const last = qty === l.qty - l.retQty;
+    const part = (total, done) => (last ? total - done : Math.min(mulDiv(total, qty, l.qty), total - done));
+    const net = part(l.net, l.retNet), cost = part(l.cost, l.retCost);
+    const baseQty = part(l.baseQty, l.retBase ?? 0);
+    if (baseQty < 1) fail('الكمية صغيرة جدًا');
+    const m = await moveStock(ctx, l.branch ?? orig.branch, l.productId, isSale ? baseQty : -baseQty, cost);
+    moves.push(m);
+    lines.push({ ...(l.branch && { branch: l.branch }), productId: l.productId, ref: l.ref ?? '', name: l.name, unit: l.unit, baseUnit: l.baseUnit, qty, baseQty, price: l.price, total: net, net, cost: Math.abs(m.value) });
+    Object.assign(l, { retQty: l.retQty + qty, retNet: l.retNet + net, retCost: l.retCost + cost, retBase: (l.retBase ?? 0) + baseQty });
+  }
+  if (!lines.length) fail('حدد الكميات المرتجعة');
+  const total = lines.reduce((s, l) => s + l.net, 0), cost = lines.reduce((s, l) => s + l.cost, 0);
+  const paid = int(input.paid, 'المبلغ المسترجع', 0, total);
+  if (!orig.party && paid !== total) fail('بيع بدون زبون: يجب إرجاع المبلغ كاملًا');
+  const doc = await createDoc(ctx, `${orig.type}_return`, {
+    branch: orig.branch, party: orig.party, ref: { _id: orig._id, number: orig.number }, lines, subtotal: total, discount: 0, total, paid,
+    account: oneOf(input.account ?? 'cash', ACCOUNTS, 'طريقة الأداء'), note: str(input.note, 'السبب', { max: 500 }),
+    r: isSale ? { sales: -total, cost: -cost } : { other: total - cost },
+  });
+  await col('docs').updateOne({ _id: orig._id }, { $set: { lines: orig.lines, hasReturn: true } }, { session: ctx.session });
+  await saveStock(ctx, doc, moves);
+  await moveCash(ctx, doc, doc.account, isSale ? -paid : paid);
+  if (orig.party) await moveParty(ctx, doc, orig.party._id, -(total - paid));
+  await audit(ctx, 'مرتجع', `${doc.number} عن ${orig.number} — ${dh(total)} درهم`);
+  return { _id: doc._id, number: doc.number };
+}
+
+// القاعدة 3: لا حذف، بل عملية عكسية موثقة بتاريخ اليوم وبالسبب.
+export async function cancelDoc(ctx, id, input) {
+  const reason = str(input.reason, 'سبب الإلغاء', { required: true, max: 500 });
+  const o = await col('docs').findOne({ _id: oid(id) }, { session: ctx.session });
+  if (!o) fail('العملية غير موجودة', 404);
+  if (!['sale', 'purchase', 'payment_in', 'payment_out', 'expense'].includes(o.type)) fail('هذا النوع من العمليات لا يمكن إلغاؤه');
+  if (o.status !== 'confirmed') fail('العملية ملغاة من قبل', 409);
+  if (o.hasReturn) fail('لا يمكن إلغاء فاتورة لها مرتجعات', 409);
+  const moves = [];
+  let other = 0;
+  if (o.type === 'sale') for (const l of o.lines) moves.push(await moveStock(ctx, o.branch, l.productId, l.baseQty, l.cost));
+  if (o.type === 'purchase') for (const l of o.lines) { const m = await moveStock(ctx, l.branch ?? o.branch, l.productId, -l.baseQty); other += l.net + m.value; moves.push(m); }
+  const doc = await createDoc(ctx, 'cancel', { branch: o.branch, party: o.party, ref: { _id: o._id, number: o.number }, origType: o.type, total: o.total, paid: o.paid, account: o.account, note: reason, r: { sales: -o.r.sales || 0, cost: -o.r.cost || 0, expense: -o.r.expense || 0, other } });
+  await col('docs').updateOne({ _id: o._id }, { $set: { status: 'cancelled', cancelledBy: { _id: doc._id, number: doc.number, reason, user: ctx.user, at: ctx.at } } }, { session: ctx.session });
+  await saveStock(ctx, doc, moves);
+  const cashIn = ['sale', 'payment_in'].includes(o.type);
+  await moveCash(ctx, doc, o.account, cashIn ? -o.paid : o.paid);
+  if (o.party) await moveParty(ctx, doc, o.party._id, o.type.startsWith('payment') ? o.paid : -(o.total - o.paid));
+  await audit(ctx, 'إلغاء', `${o.number} بواسطة ${doc.number} — السبب: ${reason}`);
+  return { _id: doc._id, number: doc.number };
+}
+
+export async function payment(ctx, input) {
+  const kind = oneOf(input.kind, ['customer', 'supplier'], 'النوع');
+  if (kind === 'supplier' && ctx.role !== 'admin') fail('ليست لديك صلاحية', 403);
+  // دين الزبون يُحصَّل في صندوق مدينته؛ دين المورد مشترك ويُؤدى من صندوق المدينة المختارة
+  const party = await getParty(ctx, input.partyId, kind, kind === 'customer' && ctx.role !== 'admin' ? branchOf(ctx) : null);
+  const branch = kind === 'customer' ? party.branch : branchOf(ctx, input);
+  const amount = int(input.amount, 'المبلغ', 1);
+  if (amount > party.balance) fail(`المبلغ أكبر من الدين المتبقي (${dh(Math.max(0, party.balance))} درهم)`);
+  const account = oneOf(input.account ?? 'cash', ACCOUNTS, 'طريقة الأداء');
+  const doc = await createDoc(ctx, kind === 'customer' ? 'payment_in' : 'payment_out', { branch, party: partyRef(party), total: amount, paid: amount, account, note: str(input.note, 'الملاحظة', { max: 500 }), balanceAfter: party.balance - amount });
+  await moveCash(ctx, doc, account, kind === 'customer' ? amount : -amount);
+  await moveParty(ctx, doc, party._id, -amount);
+  await audit(ctx, kind === 'customer' ? 'تحصيل من زبون' : 'أداء لمورد', `${doc.number} — ${party.name} — ${dh(amount)} درهم`);
+  return { _id: doc._id, number: doc.number };
+}
+
+export async function expense(ctx, input) {
+  const amount = int(input.amount, 'المبلغ', 1);
+  const doc = await createDoc(ctx, 'expense', { branch: branchOf(ctx, input), category: oneOf(input.category, EXPENSES, 'التصنيف'), total: amount, paid: amount, account: oneOf(input.account ?? 'cash', ACCOUNTS, 'طريقة الأداء'), note: str(input.note, 'الملاحظة', { max: 500 }), r: { expense: amount } });
+  await moveCash(ctx, doc, doc.account, -amount);
+  await audit(ctx, 'مصروف', `${doc.number} — ${doc.category} — ${dh(amount)} درهم`);
+  return { _id: doc._id, number: doc.number };
+}
+
+export async function cashMove(ctx, input) {
+  const type = oneOf(input.type, ['cash_in', 'cash_out', 'transfer'], 'النوع');
+  const amount = int(input.amount, 'المبلغ', 1), account = oneOf(input.account, ACCOUNTS, 'الحساب');
+  const doc = await createDoc(ctx, type, { branch: branchOf(ctx, input), total: amount, paid: amount, account, note: str(input.note, 'الملاحظة', { max: 500 }) });
+  await moveCash(ctx, doc, account, type === 'cash_in' ? amount : -amount);
+  if (type === 'transfer') await moveCash(ctx, doc, account === 'cash' ? 'bank' : 'cash', amount);
+  await audit(ctx, { cash_in: 'إيداع', cash_out: 'سحب', transfer: 'تحويل' }[type], `${doc.number} — ${dh(amount)} درهم`);
+  return { _id: doc._id, number: doc.number };
+}
+
+export async function closeCash(ctx, input) {
+  const branch = branchOf(ctx, input), counted = int(input.counted, 'المبلغ المعدود');
+  const { balance } = await col('accounts').findOne({ _id: `${branch}:cash` }, { session: ctx.session });
+  const diff = counted - balance;
+  const doc = await createDoc(ctx, 'closing', { branch, expected: balance, counted, diff, total: counted, paid: 0, account: 'cash', note: str(input.note, 'الملاحظة', { max: 500 }), r: { other: diff } });
+  await moveCash(ctx, doc, 'cash', diff);
+  await audit(ctx, 'إغلاق الصندوق', `${doc.number} — النظري ${dh(balance)}، الفعلي ${dh(counted)}، الفرق ${dh(diff)}`);
+  return { _id: doc._id, number: doc.number };
+}
+
+// جرد أو رصيد افتتاحي. cost = تكلفة الوحدة الأساسية، تُستعمل فقط إذا لم يكن للمنتج متوسط تكلفة.
+export async function countStock(ctx, productId, input, opening = false) {
+  const p = await col('products').findOne({ _id: productId }, { session: ctx.session });
+  if (!p) fail('المنتج غير موجود', 404);
+  const branch = branchOf(ctx, input), s = stockOf(p, branch), qty = int(input.qty, 'الكمية', 0, 1e9);
+  if (qty) checkQty(qty, p.baseUnit);
+  const diff = qty - s.qty;
+  if (!diff) return { _id: null };
+  let value = 0;
+  if (diff > 0) value = s.qty ? mulDiv(s.value, diff, s.qty) : mulDiv(int(input.cost, 'تكلفة الوحدة'), diff, 1000);
+  const m = await moveStock(ctx, branch, productId, diff, value);
+  const doc = await createDoc(ctx, 'adjust', { branch, opening, total: Math.abs(m.value), paid: 0, note: opening ? 'مخزون افتتاحي' : str(input.note, 'الملاحظة', { max: 500 }) || 'جرد', r: { other: opening ? 0 : m.value } });
+  await saveStock(ctx, doc, [m]);
+  await audit(ctx, opening ? 'مخزون افتتاحي' : 'جرد', `${p.name} (${BRANCHES[branch]}): من ${s.qty / 1000} إلى ${qty / 1000} ${p.baseUnit}`);
+  return { _id: doc._id, number: doc.number };
+}
+
+// نقل سلعة بين مدينتين: تخرج وتدخل بنفس التكلفة، فلا ربح ولا خسارة.
+export async function transferStock(ctx, input) {
+  const from = oneOf(input.from, BRANCH_IDS, 'المدينة المرسلة'), to = oneOf(input.to, BRANCH_IDS, 'المدينة المستقبلة');
+  if (from === to) fail('اختر مدينتين مختلفتين');
+  const lines = await readLines(ctx, input.lines, () => 0), moves = [];
+  for (const l of lines) {
+    const out = await moveStock(ctx, from, l.productId, -l.baseQty), cost = -out.value;
+    moves.push(out, await moveStock(ctx, to, l.productId, l.baseQty, cost));
+    Object.assign(l, { cost, net: cost, total: cost, price: mulDiv(cost, 1000, l.qty) });
+  }
+  const doc = await createDoc(ctx, 'stock_transfer', { branch: from, toBranch: to, lines, total: lines.reduce((s, l) => s + l.cost, 0), paid: 0, note: str(input.note, 'الملاحظة', { max: 500 }) });
+  await saveStock(ctx, doc, moves);
+  await audit(ctx, 'نقل سلعة', `${doc.number} — من ${BRANCHES[from]} إلى ${BRANCHES[to]}`);
+  return { _id: doc._id, number: doc.number };
+}
+
+export async function openingDebt(ctx, party, amount) {
+  if (amount) await moveParty(ctx, { _id: null, number: '', type: 'opening', at: ctx.at, user: ctx.user, note: 'رصيد افتتاحي' }, party._id, amount);
+}

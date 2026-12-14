@@ -1,0 +1,287 @@
+import express from 'express';
+import helmet from 'helmet';
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { col, transact, COLLECTIONS } from './db.js';
+import * as L from './ledger.js';
+import * as A from './auth.js';
+import { AppError, fail, int, str, oid, oneOf, TZ, stockOf, BRANCHES, BRANCH_IDS } from './util.js';
+
+const body = (req) => (req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {});
+const pick = (o, keys) => Object.fromEntries(keys.map((k) => [k, o[k]]));
+const isAdmin = (req) => req.user.role === 'admin';
+const SALE_TYPES = ['sale', 'sale_return', 'payment_in'];
+
+// التكلفة والربح لا تصل أبدًا إلى متصفح البائع
+// البائع يرى مخزون مدينته فقط؛ المدير يرى المدينة المختارة أو المجموع، مع كمية كل مدينة.
+const viewProduct = (req, { stock, ...p }) => {
+  const at = (b) => stockOf({ stock }, b), ids = req.branch ? [req.branch] : BRANCH_IDS, sum = (k) => ids.reduce((s, b) => s + at(b)[k], 0);
+  Object.assign(p, { qty: sum('qty'), low: ids.some((b) => at(b).qty <= p.minStock) });
+  if (isAdmin(req)) Object.assign(p, { value: sum('value'), byBranch: Object.fromEntries(BRANCH_IDS.map((b) => [b, at(b).qty])) });
+  return p;
+};
+const inBranch = (req) => (req.branch ? { branch: req.branch } : {});
+const viewDoc = (req, d) => {
+  if (!isAdmin(req)) { delete d.r; d.lines?.forEach((l) => { delete l.cost; delete l.retCost; }); }
+  return d;
+};
+function dates(q) {
+  const at = {};
+  for (const [k, op] of [['from', '$gte'], ['to', '$lt']]) if (q[k]) {
+    const d = new Date(String(q[k]));
+    if (isNaN(d)) fail('تاريخ غير صحيح');
+    at[op] = d;
+  }
+  return Object.keys(at).length ? { at } : {};
+}
+const skip = (q) => Math.min(Math.max(parseInt(q.page) || 0, 0), 10000) * 50;
+
+function readProduct(b) {
+  const baseUnit = oneOf(b.baseUnit, L.UNITS, 'الوحدة');
+  if (!Array.isArray(b.units) || b.units.length > 10) fail('قيمة غير صحيحة: الوحدات');
+  const units = b.units.map((u) => ({ name: oneOf(u?.name, L.UNITS, 'الوحدة الإضافية'), factor: int(u.factor, 'التحويل', 1, 1e9), price: int(u.price, 'ثمن الوحدة') }));
+  if (new Set([baseUnit, ...units.map((u) => u.name)]).size !== units.length + 1) fail('لا تكرر نفس الوحدة');
+  return { name: str(b.name, 'اسم المنتج', { required: true }), ref: str(b.ref, 'المرجع', { max: 60 }), category: str(b.category, 'الصنف', { max: 80 }), baseUnit, units, price: int(b.price, 'ثمن البيع'), minStock: int(b.minStock ?? 0, 'حد التنبيه', 0, 1e9), active: b.active !== false };
+}
+
+export function createApp() {
+  const app = express();
+  if (process.env.NODE_ENV === 'production') app.set('trust proxy', 1);
+  app.use(helmet({ contentSecurityPolicy: { directives: { 'img-src': ["'self'", 'data:'], 'style-src': ["'self'", "'unsafe-inline'"], 'upgrade-insecure-requests': process.env.NODE_ENV === 'production' ? [] : null } } }));
+  const api = express.Router();
+  app.use('/api', api);
+  api.use(express.json({ limit: '500kb' }), (_q, r, n) => { r.set('Cache-Control', 'no-store'); n(); }, A.loadUser);
+
+  // ---- الدخول ----
+  api.get('/me', async (req, res) => res.json({
+    user: req.user ? pick(req.user, ['_id', 'name', 'username', 'role', 'branch']) : null,
+    branches: BRANCHES,
+    needsSetup: !req.user && !(await col('users').findOne({})),
+    needsKey: process.env.NODE_ENV === 'production',
+    shop: req.user ? await col('settings').findOne({ _id: 'shop' }) : null,
+  }));
+  const newUser = async (b, role) => ({ name: str(b.name, 'الاسم', { required: true, max: 80 }), username: str(b.username, 'اسم المستخدم', { required: true, max: 40 }).toLowerCase(), role, active: true, pass: await A.hashPassword(b.password) });
+  api.post('/setup', async (req, res) => {
+    const b = body(req), lim = A.limitLogin(req);
+    if (await col('users').findOne({})) fail('تم إنشاء حساب المدير من قبل', 409);
+    if (process.env.NODE_ENV === 'production' && (!process.env.SETUP_KEY || b.setupKey !== process.env.SETUP_KEY)) { lim.bad(); fail('مفتاح الإعداد غير صحيح', 403); }
+    const u = await newUser(b, 'admin');
+    await transact({ _id: 'system', name: u.name, role: 'admin' }, null, async (ctx) => {
+      if (await col('counters').findOne({ _id: 'setup' }, { session: ctx.session })) fail('تم الإعداد من قبل', 409);
+      await col('counters').insertOne({ _id: 'setup' }, { session: ctx.session });
+      await col('users').insertOne(u, { session: ctx.session });
+      if (b.shopName) await col('settings').updateOne({ _id: 'shop' }, { $set: { name: str(b.shopName, 'اسم المحل') } }, { session: ctx.session });
+    });
+    await A.startSession(res, u._id);
+    res.json({ ok: true });
+  });
+  api.post('/login', async (req, res) => {
+    const b = body(req), lim = A.limitLogin(req);
+    const u = await col('users').findOne({ username: String(b.username ?? '').trim().toLowerCase(), active: true });
+    if (!(await A.checkPassword(b.password, u?.pass))) { lim.bad(); fail('اسم المستخدم أو كلمة السر غير صحيحة', 401); }
+    lim.good();
+    await A.startSession(res, u._id);
+    res.json({ ok: true });
+  });
+  api.post('/logout', async (req, res) => { await A.endSession(req, res); res.json({ ok: true }); });
+
+  // رابط الفاتورة الذي يُرسل للزبون عبر واتساب
+  api.get('/public/invoice/:token', async (req, res) => {
+    if (!/^[0-9a-f]{32}$/.test(req.params.token)) fail('الفاتورة غير موجودة', 404);
+    const d = await col('docs').findOne({ token: req.params.token, type: 'sale' });
+    if (!d) fail('الفاتورة غير موجودة', 404);
+    res.json({
+      branches: BRANCHES,
+      shop: pick(await col('settings').findOne({ _id: 'shop' }), ['name', 'phone', 'address', 'ice', 'footer']),
+      doc: { ...pick(d, ['type', 'number', 'status', 'at', 'subtotal', 'discount', 'total', 'paid', 'account', 'branch']), party: d.party && pick(d.party, ['name', 'ice']), user: {}, lines: d.lines.map((l) => pick(l, ['ref', 'name', 'unit', 'qty', 'price', 'total'])) },
+    });
+  });
+
+  api.use(A.needUser, (req, _res, next) => {
+    const asked = req.get('X-Branch');
+    req.branch = isAdmin(req) ? (BRANCH_IDS.includes(asked) ? asked : null) : req.user.branch;
+    if (!isAdmin(req) && !BRANCH_IDS.includes(req.branch)) return next(new AppError('حسابك غير مرتبط بأي مدينة. اطلب من المدير تحديدها.', 403));
+    next();
+  });
+  const op = (fn) => async (req, res) => res.json(await transact({ ...req.user, branch: req.branch }, req.get('Idempotency-Key')?.slice(0, 80), (ctx) => fn(ctx, body(req), req)));
+  const admin = A.needAdmin;
+
+  // ---- العمليات ----
+  api.post('/sales', op((c, b) => L.sale(c, b)));
+  api.post('/payments', op((c, b) => L.payment(c, b)));
+  api.post('/purchases', admin, op((c, b) => L.purchase(c, b)));
+  api.post('/expenses', admin, op((c, b) => L.expense(c, b)));
+  api.post('/cash/move', admin, op((c, b) => L.cashMove(c, b)));
+  api.post('/stock/transfer', admin, op((c, b) => L.transferStock(c, b)));
+  api.post('/cash/close', admin, op((c, b) => L.closeCash(c, b)));
+  api.post('/docs/:id/return', admin, op((c, b, q) => L.returnDoc(c, q.params.id, b)));
+  api.post('/docs/:id/cancel', admin, op((c, b, q) => L.cancelDoc(c, q.params.id, b)));
+
+  api.get('/docs', async (req, res) => {
+    let types = String(req.query.types ?? '').split(',').filter(Boolean);
+    if (!isAdmin(req)) types = types.filter((t) => SALE_TYPES.includes(t));
+    if (!types.length) fail('ليست لديك صلاحية', 403);
+    const q = { type: { $in: types }, ...dates(req.query) };
+    const s = String(req.query.q ?? '').trim().slice(0, 80).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (req.branch) q.$and = [{ $or: [{ branch: req.branch }, { toBranch: req.branch }, { 'lines.branch': req.branch }] }];
+    if (s) q.$or = [{ number: { $regex: s, $options: 'i' } }, { 'party.name': { $regex: s, $options: 'i' } }, { note: { $regex: s, $options: 'i' } }];
+    const rows = await col('docs').find(q, { projection: { token: 0 } }).sort({ at: -1, _id: -1 }).skip(skip(req.query)).limit(51).toArray();
+    res.json({ rows: rows.slice(0, 50).map((d) => viewDoc(req, d)), more: rows.length > 50 });
+  });
+  api.get('/docs/:id', async (req, res) => {
+    const d = await col('docs').findOne({ _id: oid(req.params.id) });
+    if (!d || (!isAdmin(req) && (!SALE_TYPES.includes(d.type) || d.branch !== req.branch))) fail('العملية غير موجودة', 404);
+    res.json(viewDoc(req, d));
+  });
+
+  // ---- المنتجات ----
+  api.get('/products', async (req, res) => res.json((await col('products').find().sort({ name: 1 }).toArray()).map((p) => viewProduct(req, p))));
+  api.post('/products', admin, op(async (c, b) => {
+    const p = { ...readProduct(b), stock: {} };
+    await col('products').insertOne(p, { session: c.session });
+    await L.audit(c, 'إضافة منتج', p.name);
+    if (b.qty) await L.countStock(c, p._id, { qty: b.qty, cost: b.cost, branch: b.branch }, true);
+    return { _id: p._id };
+  }));
+  api.put('/products/:id', admin, op(async (c, b, q) => {
+    const _id = oid(q.params.id), o = { session: c.session };
+    const old = await col('products').findOne({ _id }, o);
+    if (!old) fail('المنتج غير موجود', 404);
+    const p = readProduct(b);
+    if (p.baseUnit !== old.baseUnit && (await col('stockMoves').findOne({ productId: _id }, o))) fail('لا يمكن تغيير الوحدة الأساسية لمنتج له حركات', 409);
+    await col('products').updateOne({ _id }, { $set: p }, o);
+    await L.audit(c, 'تعديل منتج', p.name, pick(old, Object.keys(p)), p);
+    return { _id };
+  }));
+  api.delete('/products/:id', admin, op(async (c, _b, q) => {
+    const _id = oid(q.params.id), o = { session: c.session };
+    // الكتابة على المنتج أولًا تمنع تسجيل حركة له في نفس اللحظة
+    const p = await col('products').findOneAndDelete({ _id }, o);
+    if (!p) fail('المنتج غير موجود', 404);
+    if (await col('stockMoves').findOne({ productId: _id }, o)) fail('لا يمكن حذف منتج له حركات سابقة. يمكنك تعطيله.', 409);
+    await L.audit(c, 'حذف منتج بدون حركات', p.name, p);
+    return { ok: true };
+  }));
+  api.post('/products/:id/count', admin, op((c, b, q) => L.countStock(c, oid(q.params.id), b)));
+  api.get('/products/:id/moves', admin, async (req, res) => res.json(await col('stockMoves').find({ productId: oid(req.params.id), ...inBranch(req) }).sort({ _id: -1 }).limit(200).toArray()));
+
+  // ---- الزبائن والموردون ----
+  const partyFields = (b) => ({ name: str(b.name, 'الاسم', { required: true }), phone: str(b.phone, 'الهاتف', { max: 30 }), address: str(b.address, 'العنوان'), ice: str(b.ice, 'ICE', { max: 30 }), creditLimit: int(b.creditLimit ?? 0, 'سقف الكريدي'), active: b.active !== false });
+  const guardKind = (req, kind) => { if (kind !== 'customer' && !isAdmin(req)) fail('ليست لديك صلاحية', 403); };
+  api.get('/parties', async (req, res) => {
+    const kind = oneOf(req.query.kind, ['customer', 'supplier'], 'النوع');
+    guardKind(req, kind);
+    res.json(await col('parties').find({ kind, ...(kind === 'customer' && inBranch(req)) }).sort({ name: 1 }).toArray());
+  });
+  api.post('/parties', op(async (c, b, q) => {
+    const kind = oneOf(b.kind, ['customer', 'supplier'], 'النوع');
+    guardKind(q, kind);
+    if (!isAdmin(q) && (b.creditLimit || b.opening)) fail('سقف الكريدي والرصيد الافتتاحي خاصان بالمدير', 403);
+    const p = { kind, ...partyFields(b), ...(kind === 'customer' && { branch: L.branchOf(c, b) }), balance: 0 };
+    await col('parties').insertOne(p, { session: c.session });
+    await L.openingDebt(c, p, int(b.opening ?? 0, 'الرصيد الافتتاحي'));
+    await L.audit(c, kind === 'customer' ? 'إضافة زبون' : 'إضافة مورد', p.name, null, { opening: b.opening ?? 0 });
+    return { _id: p._id };
+  }));
+  api.put('/parties/:id', admin, op(async (c, b, q) => {
+    const _id = oid(q.params.id), o = { session: c.session };
+    const old = await col('parties').findOne({ _id }, o);
+    if (!old) fail('الحساب غير موجود', 404);
+    const p = partyFields(b);
+    await col('parties').updateOne({ _id }, { $set: p }, o);
+    await L.audit(c, 'تعديل حساب', p.name, pick(old, Object.keys(p)), p);
+    return { _id };
+  }));
+  api.get('/parties/:id', async (req, res) => {
+    const p = await col('parties').findOne({ _id: oid(req.params.id) });
+    if (!p || (!isAdmin(req) && p.kind === 'customer' && p.branch !== req.branch)) fail('الحساب غير موجود', 404);
+    guardKind(req, p.kind);
+    res.json({ party: p, moves: await col('partyMoves').find({ partyId: p._id }).sort({ _id: 1 }).limit(5000).toArray() });
+  });
+
+  // ---- الصندوق والتقارير ----
+  const balances = (rows, branch) => {
+    const sum = (a) => rows.filter((r) => (branch ? r._id === `${branch}:${a}` : r._id.endsWith(`:${a}`))).reduce((s, r) => s + r.balance, 0);
+    return { cash: sum('cash'), bank: sum('bank') };
+  };
+  api.get('/cash', admin, async (req, res) => {
+    const acc = balances(await col('accounts').find().toArray(), req.branch);
+    const match = { ...dates(req.query), ...inBranch(req), ...(req.query.account && { account: oneOf(req.query.account, ['cash', 'bank'], 'الحساب') }) };
+    const [flow] = await col('cashMoves').aggregate([{ $match: match }, { $group: { _id: null, in: { $sum: { $max: ['$amount', 0] } }, out: { $sum: { $min: ['$amount', 0] } } } }]).toArray();
+    const moves = await col('cashMoves').find(match).sort({ at: -1, _id: -1 }).limit(300).toArray();
+    res.json({ ...acc, branch: req.branch, in: flow?.in ?? 0, out: flow?.out ?? 0, moves, lastClosing: await col('docs').findOne({ type: 'closing', ...inBranch(req) }, { sort: { at: -1 } }) });
+  });
+  api.get('/report', admin, async (req, res) => {
+    const m = { $match: { ...dates(req.query), ...inBranch(req) } };
+    const sums = { sales: { $sum: '$r.sales' }, cost: { $sum: '$r.cost' }, expense: { $sum: '$r.expense' }, other: { $sum: '$r.other' } };
+    const [tot, days, cats, flows, accounts, debts, products, cities, top] = await Promise.all([
+      col('docs').aggregate([m, { $group: { _id: null, ...sums, count: { $sum: { $cond: [{ $and: [{ $eq: ['$type', 'sale'] }, { $eq: ['$status', 'confirmed'] }] }, 1, 0] } } } }]).toArray(),
+      col('docs').aggregate([m, { $group: { _id: { $dateToString: { date: '$at', format: '%Y-%m-%d', timezone: TZ } }, ...sums } }, { $sort: { _id: 1 } }]).toArray(),
+      col('docs').aggregate([{ $match: { ...m.$match, type: 'expense', status: 'confirmed' } }, { $group: { _id: '$category', amount: { $sum: '$total' } } }, { $sort: { amount: -1 } }]).toArray(),
+      col('cashMoves').aggregate([{ $match: { ...m.$match, kind: { $ne: 'transfer' } } }, { $group: { _id: null, in: { $sum: { $max: ['$amount', 0] } }, out: { $sum: { $min: ['$amount', 0] } }, collected: { $sum: { $cond: [{ $eq: ['$kind', 'payment_in'] }, '$amount', 0] } } } }]).toArray(),
+      col('accounts').find().toArray(),
+      col('parties').aggregate([{ $match: { balance: { $gt: 0 }, ...(req.branch && { $or: [{ kind: 'supplier' }, { branch: req.branch }] }) } }, { $group: { _id: '$kind', amount: { $sum: '$balance' }, count: { $sum: 1 } } }]).toArray(),
+      col('products').find().project({ name: 1, baseUnit: 1, minStock: 1, active: 1, stock: 1 }).toArray(),
+      col('docs').aggregate([m, { $group: { _id: '$branch', ...sums } }]).toArray(),
+      col('docs').aggregate([{ $match: { ...m.$match, type: 'sale', status: 'confirmed' } }, { $unwind: '$lines' }, { $group: { _id: '$lines.productId', name: { $last: '$lines.name' }, unit: { $last: '$lines.baseUnit' }, qty: { $sum: { $subtract: ['$lines.baseQty', { $ifNull: ['$lines.retBase', 0] }] } }, sales: { $sum: { $subtract: ['$lines.net', '$lines.retNet'] } } } }, { $match: { qty: { $gt: 0 } } }, { $sort: { sales: -1 } }, { $limit: 8 }]).toArray(),
+    ]);
+    const acc = balances(accounts, req.branch), ids = req.branch ? [req.branch] : BRANCH_IDS;
+    const stockValue = (b) => products.reduce((s, p) => s + stockOf(p, b).value, 0);
+    const low = ids.flatMap((branch) => products.filter((p) => p.active && stockOf(p, branch).qty <= p.minStock).map((p) => ({ _id: p._id, branch, name: p.name, baseUnit: p.baseUnit, qty: stockOf(p, branch).qty }))).sort((a, b) => a.qty - b.qty).slice(0, 50);
+    const branches = ids.map((b) => ({ sales: 0, cost: 0, expense: 0, other: 0, ...cities.find((c) => c._id === b), _id: b, ...balances(accounts, b), stockValue: stockValue(b) }));
+    res.json({ totals: tot[0] ?? { sales: 0, cost: 0, expense: 0, other: 0, count: 0 }, days, cats, flows: flows[0] ?? { in: 0, out: 0, collected: 0 }, cash: acc.cash, bank: acc.bank, receivable: debts.find((d) => d._id === 'customer') ?? { amount: 0, count: 0 }, payable: debts.find((d) => d._id === 'supplier') ?? { amount: 0, count: 0 }, stockValue: branches.reduce((s, b) => s + b.stockValue, 0), branches, low, top });
+  });
+
+  // ---- الإدارة ----
+  api.put('/settings', admin, op(async (c, b) => {
+    const s = { name: str(b.name, 'اسم المحل', { required: true }), phone: str(b.phone, 'الهاتف'), address: str(b.address, 'العنوان'), ice: str(b.ice, 'ICE', { max: 30 }), footer: str(b.footer, 'نص أسفل الفاتورة'), maxDiscount: int(b.maxDiscount, 'أقصى تخفيض', 0, 100) };
+    const old = await col('settings').findOneAndUpdate({ _id: 'shop' }, { $set: s }, { session: c.session });
+    await L.audit(c, 'تعديل الإعدادات', s.name, old, s);
+    return { ok: true };
+  }));
+  const branchFor = (b, role) => (role === 'seller' ? oneOf(b.branch, BRANCH_IDS, 'مدينة البائع') : null);
+  api.get('/users', admin, async (_q, res) => res.json(await col('users').find({}, { projection: { pass: 0 } }).toArray()));
+  api.post('/users', admin, async (req, res) => {
+    const b = body(req), role = oneOf(b.role, ['admin', 'seller'], 'الصلاحية'), u = { ...(await newUser(b, role)), branch: branchFor(b, role) };
+    await transact(req.user, null, async (c) => { await col('users').insertOne(u, { session: c.session }); await L.audit(c, 'إضافة مستخدم', `${u.name} (${u.role === 'admin' ? 'مدير' : 'بائع'})`); });
+    res.json({ _id: u._id });
+  });
+  api.put('/users/:id', admin, async (req, res) => {
+    const b = body(req), _id = oid(req.params.id);
+    const set = { name: str(b.name, 'الاسم', { required: true, max: 80 }), role: oneOf(b.role, ['admin', 'seller'], 'الصلاحية'), active: b.active !== false };
+    set.branch = branchFor(b, set.role);
+    if (_id.equals(req.user._id) && (set.role !== 'admin' || !set.active)) fail('لا يمكنك تعطيل حسابك أو إزالة صلاحيتك بنفسك', 409);
+    const pass = b.password ? await A.hashPassword(b.password) : null;
+    await transact(req.user, null, async (c) => {
+      const old = await col('users').findOneAndUpdate({ _id }, { $set: pass ? { ...set, pass } : set }, { session: c.session, projection: { pass: 0 } });
+      if (!old) fail('المستخدم غير موجود', 404);
+      if (pass || !set.active) await col('sessions').deleteMany({ userId: _id }, { session: c.session });
+      await L.audit(c, pass ? 'تعديل مستخدم وكلمة السر' : 'تعديل مستخدم', set.name, pick(old, ['name', 'role', 'branch', 'active']), set);
+    });
+    res.json({ ok: true });
+  });
+  api.get('/audit', admin, async (req, res) => {
+    const rows = await col('audit').find().sort({ at: -1, _id: -1 }).skip(skip(req.query)).limit(51).toArray();
+    res.json({ rows: rows.slice(0, 50), more: rows.length > 50 });
+  });
+  api.get('/backup', admin, async (_q, res) => {
+    const out = { exportedAt: new Date() };
+    for (const c of COLLECTIONS) out[c] = await col(c).find({}, c === 'users' ? { projection: { pass: 0 } } : {}).toArray();
+    res.attachment(`droguerie-${new Date().toISOString().slice(0, 10)}.json`).json(out);
+  });
+  api.use((_q, _r, next) => next(new AppError('غير موجود', 404)));
+
+  const dist = fileURLToPath(new URL('../client/dist', import.meta.url));
+  if (existsSync(dist)) {
+    app.use(express.static(dist));
+    app.get('/{*path}', (_q, res) => res.sendFile('index.html', { root: dist }));
+  }
+  app.use((e, _req, res, _next) => {
+    if (e instanceof AppError) return res.status(e.status).json({ error: e.message });
+    if (e.code === 11000) return res.status(409).json({ error: e.keyPattern?.ref ? 'هذا المرجع مستعمل لمنتج آخر' : e.keyPattern?.username ? 'اسم المستخدم موجود من قبل' : 'هذه القيمة مسجلة من قبل' });
+    if (e.status >= 400 && e.status < 500) return res.status(e.status).json({ error: 'طلب غير صحيح' });
+    console.error(e);
+    res.status(500).json({ error: 'وقع خطأ في الخادم. لم يتم تسجيل العملية.' });
+  });
+  return app;
+}
