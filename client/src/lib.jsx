@@ -167,11 +167,15 @@ function BankPay() {
   useEffect(() => { bankPay.current = p; }, [p]);
   useEffect(() => () => { bankPay.current = null; }, []);
   const pick = async (e) => { const f = e.target.files?.[0]; if (!f) return; setBusy(true); try { set({ ...p, image: await shrink(f) }); } catch { toast('تعذرت قراءة الصورة أو أنها كبيرة جدًا', true); } setBusy(false); };
+  const file = useRef(null), what = p.method === 'cheque' ? 'رقم الشيك' : 'رقم الوصل';
   return <div className="bank-pay">
-    <div className="seg" role="group" aria-label="نوع الأداء البنكي">{Object.entries(PAY_METHOD).map(([k, t]) => <button type="button" key={k} aria-pressed={p.method === k} onClick={() => set({ ...p, method: k })}>{t}</button>)}</div>
-    <input dir="ltr" required value={p.ref} onChange={(e) => set({ ...p, ref: e.target.value })} placeholder={p.method === 'cheque' ? 'رقم الشيك' : 'رقم الوصل'} aria-label={p.method === 'cheque' ? 'رقم الشيك' : 'رقم الوصل'} maxLength={60} />
-    <label className="proof-pick">{p.image ? <img src={p.image} alt="صورة الوصل" /> : null}<span>{busy ? 'جارٍ التحميل…' : p.image ? 'تغيير الصورة' : p.method === 'cheque' ? 'صورة الشيك (اختياري)' : 'صورة وصل التحويل'}</span><input type="file" accept="image/*" capture="environment" hidden onChange={pick} /></label>
-    {p.image && <button type="button" className="quiet" onClick={() => set({ ...p, image: '' })}>إزالة الصورة</button>}
+    <div className="pills" role="group" aria-label="نوع الأداء البنكي">{Object.entries(PAY_METHOD).map(([k, t]) => <button type="button" key={k} aria-pressed={p.method === k} onClick={() => set({ ...p, method: k })}>{t}</button>)}</div>
+    <div className="pay-line">
+      <input dir="ltr" required value={p.ref} onChange={(e) => set({ ...p, ref: e.target.value })} placeholder={what} aria-label={what} maxLength={60} />
+      <button type="button" className="proof-pick" onClick={() => file.current?.click()} disabled={busy}>{p.image ? <img src={p.image} alt="صورة الوصل" /> : <Icon n="plus" />}{busy ? 'جارٍ التحميل…' : p.image ? 'تغيير الصورة' : 'صورة الوصل'}</button>
+      {p.image && <button type="button" className="icon" aria-label="إزالة الصورة" onClick={() => set({ ...p, image: '' })}><Icon n="x" /></button>}
+      <input ref={file} type="file" accept="image/*" capture="environment" hidden onChange={pick} />
+    </div>
   </div>;
 }
 // تصغير الصورة إلى 1400px وJPEG حتى يبقى حجمها صغيرًا
