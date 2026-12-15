@@ -13,6 +13,7 @@ export function saveBranch(b) { branch = b; try { localStorage.setItem('branch',
 export async function api(path, { method = 'GET', body, key } = {}) {
   let r;
   try {
+    if (body?.account === 'bank' && bankPay.current && !body.pay) body = { ...body, pay: bankPay.current };
     r = await fetch(`/api${path}`, { method, headers: { 'X-Branch': branch, ...(body ? { 'Content-Type': 'application/json' } : {}), ...(key ? { 'Idempotency-Key': key } : {}) }, body: body && JSON.stringify(body) });
   } catch { throw new Error('لا يوجد اتصال بالخادم. تحقق من الإنترنت ثم أعد المحاولة.'); }
   const d = await r.json().catch(() => ({}));
@@ -157,7 +158,30 @@ export function cityText(d, branches) {
 }
 export const NumInput = ({ value, onChange, ...p }) => <input inputMode="decimal" dir="ltr" className="num-in" placeholder="0" autoComplete="off" value={value} onChange={(e) => onChange(e.target.value)} {...p} />;
 export const Select = ({ value, onChange, options, ...p }) => <select value={value} onChange={(e) => onChange(e.target.value)} {...p}>{options.map((o) => Array.isArray(o) ? <option key={o[0]} value={o[0]}>{o[1]}</option> : <option key={o} value={o}>{o}</option>)}</select>;
-export const Account = ({ value, onChange }) => <div className="seg" role="group" aria-label="طريقة الأداء">{Object.entries(ACCOUNT).map(([k, t]) => <button type="button" key={k} aria-pressed={value === k} onClick={() => onChange(k)}>{t}</button>)}</div>;
+export const Account = ({ value, onChange }) => <><div className="seg" role="group" aria-label="طريقة الأداء">{Object.entries(ACCOUNT).map(([k, t]) => <button type="button" key={k} aria-pressed={value === k} onClick={() => onChange(k)}>{t}</button>)}</div>{value === 'bank' && <BankPay />}</>;
+// تفاصيل الأداء البنكي: تُرسل تلقائيًا مع أي طلب فيه account: 'bank'
+const bankPay = { current: null };
+export const PAY_METHOD = { cheque: 'شيك', transfer: 'تحويل بنكي' };
+function BankPay() {
+  const { toast } = useApp(), [p, set] = useState({ method: 'cheque', ref: '', image: '' }), [busy, setBusy] = useState(false);
+  useEffect(() => { bankPay.current = p; }, [p]);
+  useEffect(() => () => { bankPay.current = null; }, []);
+  const pick = async (e) => { const f = e.target.files?.[0]; if (!f) return; setBusy(true); try { set({ ...p, image: await shrink(f) }); } catch { toast('تعذرت قراءة الصورة أو أنها كبيرة جدًا', true); } setBusy(false); };
+  return <div className="bank-pay">
+    <div className="seg" role="group" aria-label="نوع الأداء البنكي">{Object.entries(PAY_METHOD).map(([k, t]) => <button type="button" key={k} aria-pressed={p.method === k} onClick={() => set({ ...p, method: k })}>{t}</button>)}</div>
+    <input dir="ltr" required value={p.ref} onChange={(e) => set({ ...p, ref: e.target.value })} placeholder={p.method === 'cheque' ? 'رقم الشيك' : 'رقم الوصل'} aria-label={p.method === 'cheque' ? 'رقم الشيك' : 'رقم الوصل'} maxLength={60} />
+    <label className="proof-pick">{p.image ? <img src={p.image} alt="صورة الوصل" /> : null}<span>{busy ? 'جارٍ التحميل…' : p.image ? 'تغيير الصورة' : p.method === 'cheque' ? 'صورة الشيك (اختياري)' : 'صورة وصل التحويل'}</span><input type="file" accept="image/*" capture="environment" hidden onChange={pick} /></label>
+    {p.image && <button type="button" className="quiet" onClick={() => set({ ...p, image: '' })}>إزالة الصورة</button>}
+  </div>;
+}
+// تصغير الصورة إلى 1400px وJPEG حتى يبقى حجمها صغيرًا
+async function shrink(file) {
+  const img = await createImageBitmap(file), k = Math.min(1, 1400 / Math.max(img.width, img.height));
+  const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  for (const q of [0.75, 0.6, 0.45]) { const d = c.toDataURL('image/jpeg', q); if (d.length < 1_400_000) return d; }
+  throw new Error('big');
+}
 export const Page = ({ title, sub, actions, children }) => <><div className="head"><div><h1>{title}</h1>{sub && <p>{sub}</p>}</div><div className="actions">{actions}</div></div>{children}</>;
 export function State({ q, empty, children }) {
   if (q.error) return <div className="state"><p>{q.error}</p><button onClick={q.reload}>إعادة المحاولة</button></div>;

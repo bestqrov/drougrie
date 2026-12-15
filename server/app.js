@@ -51,7 +51,7 @@ export function createApp() {
   app.use(helmet({ contentSecurityPolicy: { directives: { 'img-src': ["'self'", 'data:'], 'style-src': ["'self'", "'unsafe-inline'"], 'upgrade-insecure-requests': null } } }));
   const api = express.Router();
   app.use('/api', api);
-  api.use(express.json({ limit: '500kb' }), (_q, r, n) => { r.set('Cache-Control', 'no-store'); n(); }, A.loadUser);
+  api.use(express.json({ limit: '2mb' }), (_q, r, n) => { r.set('Cache-Control', 'no-store'); n(); }, A.loadUser);
 
   // يستعملها Docker وCoolify لمعرفة أن الخادم متصل بالقاعدة
   api.get('/health', async (_q, res) => { await col('settings').findOne({ _id: 'shop' }); res.json({ ok: true }); });
@@ -111,7 +111,7 @@ export function createApp() {
     if (!isAdmin(req) && !BRANCH_IDS.includes(req.branch)) return next(new AppError('حسابك غير مرتبط بأي مدينة. اطلب من المدير تحديدها.', 403));
     next();
   });
-  const op = (fn) => async (req, res) => res.json(await transact({ ...req.user, branch: req.branch }, req.get('Idempotency-Key')?.slice(0, 80), (ctx) => fn(ctx, body(req), req)));
+  const op = (fn) => async (req, res) => res.json(await transact({ ...req.user, branch: req.branch }, req.get('Idempotency-Key')?.slice(0, 80), (ctx) => { const b = body(req); if (b.pay && typeof b.pay === 'object') ctx.pay = b.pay; return fn(ctx, b, req); }));
   const admin = A.needAdmin;
 
   // ---- العمليات ----
@@ -158,6 +158,12 @@ export function createApp() {
     ]).toArray();
     const first = await col('stockMoves').findOne({}, { sort: { _id: 1 } }), now = +yearOf(new Date());
     res.json({ year, years: Array.from({ length: now - (first ? +yearOf(first.at) : now) + 1 }, (_, i) => String(now - i)), rows: rows.filter((r) => r.start || r.in || r.out || r.end) });
+  });
+  api.get('/proofs/:id', async (req, res) => {
+    const p = await col('proofs').findOne({ _id: oid(req.params.id) });
+    if (!p || (!isAdmin(req) && p.branch !== req.branch)) fail('الصورة غير موجودة', 404);
+    const [, type, data] = p.image.match(/^data:(image\/\w+);base64,(.*)$/);
+    res.type(type).set('Cache-Control', 'private, max-age=86400').send(Buffer.from(data, 'base64'));
   });
   api.get('/docs/:id', async (req, res) => {
     const d = await col('docs').findOne({ _id: oid(req.params.id) });

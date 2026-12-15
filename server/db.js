@@ -3,7 +3,7 @@ import { BRANCH_IDS } from './util.js';
 
 let client, db;
 export const col = (name) => db.collection(name);
-export const COLLECTIONS = ['settings', 'users', 'products', 'parties', 'accounts', 'docs', 'stockMoves', 'partyMoves', 'cashMoves', 'counters', 'audit'];
+export const COLLECTIONS = ['settings', 'users', 'products', 'parties', 'accounts', 'docs', 'stockMoves', 'partyMoves', 'cashMoves', 'counters', 'audit', 'proofs'];
 
 export async function connect(uri, name = 'droguerie') {
   client = new MongoClient(uri, { writeConcern: { w: 'majority' } });

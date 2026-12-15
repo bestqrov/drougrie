@@ -426,3 +426,16 @@ test('التسبيق: يدخل الصندوق، يُخصم من البون، و�
   assert.deepEqual([await balance(c), await cash(), (await doc(o)).advance], [0, start, 0]);
   ok(await admin('POST', `/docs/${o}/cancel`, { reason: 'x' }));
 });
+
+test('الأداء البنكي: رقم الشيك أو الوصل وصورته', async () => {
+  const id = await mk({ price: 10000, qty: 3000, cost: 5000 }), c = await party('customer');
+  ok(await seller('POST', '/sales', { partyId: c, paid: 0, lines: [{ productId: id, unit: 'حبة', qty: 3000 }] }));
+  bad(await seller('POST', '/payments', { kind: 'customer', partyId: c, amount: 100, account: 'bank', pay: { method: 'cheque', ref: '' } }), 400);
+  bad(await seller('POST', '/payments', { kind: 'customer', partyId: c, amount: 100, account: 'bank', pay: { method: 'transfer', ref: 'V1', image: 'data:text/html;base64,AAAA' } }), 400);
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const r = ok(await seller('POST', '/payments', { kind: 'customer', partyId: c, amount: 100, account: 'bank', pay: { method: 'transfer', ref: 'VIR-77', image: png } }));
+  const d = ok(await seller('GET', `/docs/${r._id}`));
+  assert.equal(d.pay.method, 'transfer'); assert.equal(d.pay.ref, 'VIR-77'); assert.ok(d.pay.proof);
+  const ch = ok(await seller('POST', '/payments', { kind: 'customer', partyId: c, amount: 100, account: 'cash', pay: { method: 'cheque', ref: 'X' } }));
+  assert.equal(ok(await seller('GET', `/docs/${ch._id}`)).pay, undefined);
+});

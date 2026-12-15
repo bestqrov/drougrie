@@ -27,8 +27,24 @@ async function createDoc(ctx, type, data) {
   // r: أثر العملية على النتيجة المالية (مستقل عن حركة النقود)
   const { r, ...rest } = data;
   const doc = { type, number: `${PREFIX[type]}-${year}-${String(seq).padStart(5, '0')}`, status: 'confirmed', at: ctx.at, user: ctx.user, ...rest, r: { sales: 0, cost: 0, expense: 0, other: 0, ...r } };
+  const pay = rest.account === 'bank' && rest.paid > 0 && ctx.pay && !ctx.payUsed ? readPay(ctx.pay) : null;
+  if (pay) { ctx.payUsed = true; doc.pay = pay.info; }
   doc._id = (await col('docs').insertOne(doc, { session: ctx.session })).insertedId;
+  if (pay?.image) {
+    const { insertedId } = await col('proofs').insertOne({ docId: doc._id, branch: doc.branch, at: ctx.at, image: pay.image }, { session: ctx.session });
+    doc.pay.proof = insertedId;
+    await col('docs').updateOne({ _id: doc._id }, { $set: { 'pay.proof': insertedId } }, { session: ctx.session });
+  }
   return doc;
+}
+// الأداء عبر البنك: شيك أو تحويل، مع رقمه وصورة الوصل اختيارية
+export const PAY_METHODS = ['cheque', 'transfer'];
+function readPay(input) {
+  const method = oneOf(input.method, PAY_METHODS, 'نوع الأداء البنكي');
+  const ref = str(input.ref, method === 'cheque' ? 'رقم الشيك' : 'رقم الوصل', { max: 60, required: true });
+  const image = input.image ? String(input.image) : '';
+  if (image && (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(image) || image.length > 1_500_000)) fail('صورة الوصل غير صالحة أو كبيرة جدًا');
+  return { info: { method, ref }, image };
 }
 const refOf = (doc) => ({ branch: doc.branch, docId: doc._id, number: doc.number, kind: doc.type, at: doc.at, user: doc.user });
 

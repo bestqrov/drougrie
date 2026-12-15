@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { canInvoice, isoDay, useApp, useLoad, useSubmit, Money, Qty, Icon, Modal, Field, NumInput, Select, Account, City, cityText, CityGate, Page, State, Period, range, cents, milli, money, date, dateTime, TYPE, ACCOUNT, EXPENSES, num } from './lib.jsx';
+import { canInvoice, isoDay, useApp, useLoad, useSubmit, Money, Qty, Icon, Modal, Field, NumInput, Select, Account, City, cityText, CityGate, Page, State, Period, range, cents, milli, money, date, dateTime, TYPE, ACCOUNT, PAY_METHOD, EXPENSES, num } from './lib.jsx';
 
 import { tr } from './i18n/lang.js';
 import { DeliveryNote, Invoice } from './bl.jsx';
@@ -63,7 +63,7 @@ function Paper({ doc, shop, branches }) {
       {doc.type === 'closing' && <><dt>الرصيد النظري</dt><dd><Money v={doc.expected} /></dd><dt>الفرق</dt><dd><Money v={doc.diff} sign /></dd></>}
       <dt className="strong">المبلغ</dt><dd className="strong"><Money v={doc.total} /></dd>
       {named && <><dt>{doc.type.endsWith('return') ? 'المسترجع' : 'المؤدى'} ({ACCOUNT[doc.account]}{doc.lines?.some((l) => l.branch) && `، ${branches[doc.branch]}`})</dt><dd><Money v={doc.paid} /></dd>{doc.total > doc.paid && <><dt>{doc.type.endsWith('return') ? 'خُصم من الدين' : 'الباقي'}</dt><dd><Money v={doc.total - doc.paid} /></dd></>}</>}
-      {doc.type.startsWith('payment') && <><dt>طريقة الأداء</dt><dd>{ACCOUNT[doc.account]}</dd>{doc.deposit ? <><dt>الطلبية</dt><dd><bdi dir="ltr">{doc.deposit.number}</bdi></dd></> : <><dt>الدين المتبقي</dt><dd><Money v={doc.balanceAfter} /></dd></>}</>}</dl>
+      {doc.pay && <><dt>{PAY_METHOD[doc.pay.method]}</dt><dd><bdi dir="ltr">{doc.pay.ref}</bdi>{doc.pay.proof && <> · <a href={`/api/proofs/${doc.pay.proof}`} target="_blank" rel="noreferrer" className="noprint">صورة الوصل</a></>}</dd></>}{doc.type.startsWith('payment') && <><dt>طريقة الأداء</dt><dd>{ACCOUNT[doc.account]}</dd>{doc.deposit ? <><dt>الطلبية</dt><dd><bdi dir="ltr">{doc.deposit.number}</bdi></dd></> : <><dt>الدين المتبقي</dt><dd><Money v={doc.balanceAfter} /></dd></>}</>}</dl>
     {doc.note && <p>ملاحظة: {doc.note}</p>}
   </article>;
 }
