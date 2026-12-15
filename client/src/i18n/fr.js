@@ -812,4 +812,7 @@ export const FR = {
   "تعذرت قراءة الصورة أو أنها كبيرة جدًا": "Impossible de lire la photo, ou elle est trop grande",
   "صورة الوصل غير صالحة أو كبيرة جدًا": "Photo du reçu invalide ou trop grande",
   "الصورة غير موجودة": "Photo introuvable",
+  "منتجات يجب تزويدها": "Produits à réapprovisionner",
+  "لا شيء. المخزون كافٍ.": "Rien à signaler. Le stock est suffisant.",
+  "و {0} منتجات أخرى": "et {0} autres produits",
 };

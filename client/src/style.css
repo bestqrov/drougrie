@@ -200,3 +200,13 @@ aside nav h2{font-size:.95rem;font-weight:800;color:#fff}
 .bank-pay{grid-column:1/-1;display:grid;gap:8px;margin-top:8px;padding-top:8px;border-top:1px dashed #c4d0d1}
 .pay-line{display:flex;gap:8px;align-items:center}.pay-line>input{flex:1;min-width:0;min-height:38px;padding:4px 12px;border:1px solid #b4c1c2;border-radius:8px;background:#fff}
 .proof-pick{display:inline-flex;align-items:center;gap:6px;min-height:38px;padding:3px 12px;border:1px dashed #8fa3a4;border-radius:8px;background:#fff;color:var(--deep);font-size:.88rem;font-weight:500;white-space:nowrap}.proof-pick:hover{background:var(--soft)}.proof-pick img{width:30px;height:30px;object-fit:cover;border-radius:4px}
+/* الجرس: يرمش بالأحمر إذا كانت منتجات ناقصة، وينفتح على لائحتها */
+.bell-wrap{position:relative}button.bell{border:0;background:none;padding:0;min-height:0;cursor:pointer}
+.bell.ring .ico{color:#ff5a55;animation:bell-blink 1s steps(1) infinite}.bell.ring .badge{animation:bell-pulse 1s ease-in-out infinite}
+@keyframes bell-blink{50%{color:#dbe3e3}}@keyframes bell-pulse{50%{transform:scale(1.25);box-shadow:0 0 0 4px #cb454255}}
+@media(prefers-reduced-motion:reduce){.bell.ring .ico,.bell.ring .badge{animation:none}}
+.bell-shade{position:fixed;inset:0;z-index:40}
+.bell-list{position:absolute;top:calc(100% + 6px);inset-inline-end:0;z-index:41;width:min(340px,90vw);max-height:70vh;overflow-y:auto;background:#fff;color:var(--ink);border:1px solid var(--line);border-radius:10px;box-shadow:0 10px 30px #0003;padding:10px}
+.bell-list h3{margin:0 0 6px;padding:0 6px;font-size:.95rem;font-weight:700;color:#cb4542}.bell-list ul{list-style:none;margin:0;padding:0}
+.bell-list a{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:7px 6px;border-radius:6px;color:inherit;text-decoration:none}.bell-list a:hover{background:var(--soft)}.bell-list li+li{border-top:1px solid var(--line)}
+.bell-list small{display:block;color:var(--muted);font-size:.78rem}.bell-list .neg{color:#cb4542;white-space:nowrap}

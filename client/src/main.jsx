@@ -5,7 +5,7 @@ import '@fontsource/ibm-plex-sans-arabic/500.css';
 import '@fontsource/ibm-plex-sans-arabic/700.css';
 import './style.css';
 import { lang, setLang, tr } from './i18n/lang.js';
-import { App, api, currentBranch, fullDate, Icon, saveBranch } from './lib.jsx';
+import { App, api, currentBranch, fullDate, Icon, Qty, saveBranch } from './lib.jsx';
 import { Dashboard, SalesHub } from './home.jsx';
 import { Trade } from './trade.jsx';
 import { Purchase } from './purchase.jsx';
@@ -40,7 +40,7 @@ function Root() {
   const [me, setMe] = useState(null), [err, setErr] = useState('');
   const [[page, id], setRoute] = useState(route);
   const [note, setNote] = useState(null), [menu, setMenu] = useState(false);
-  const timer = useRef(), [low, setLow] = useState(0), [branch, pickBranch] = useState(currentBranch);
+  const timer = useRef(), [lows, setLows] = useState([]), [bellOpen, setBellOpen] = useState(false), low = lows.length, [branch, pickBranch] = useState(currentBranch);
   const setBranch = useCallback((b) => { saveBranch(b); pickBranch(b); }, []);
   const load = useCallback(() => api('/me').then((m) => { setMe(m); setErr(''); }, (e) => setErr(e.message)), []);
   const toast = useCallback((text, bad) => { clearTimeout(timer.current); setNote({ text, bad }); timer.current = setTimeout(() => setNote(null), bad ? 7000 : 3500); }, []);
@@ -51,7 +51,7 @@ function Root() {
     return () => { removeEventListener('hashchange', h); removeEventListener('signed-out', out); };
   }, [load]);
   const uid = me?.user?._id;
-  useEffect(() => { if (uid) api('/products').then((l) => setLow(l.filter((p) => p.active && p.low).length), () => {}); }, [uid, page, id, branch]);
+  useEffect(() => { if (uid) api('/products').then((l) => setLows(l.filter((p) => p.active && p.low).sort((a, b) => a.qty - b.qty)), () => {}); }, [uid, page, id, branch]);
   if (err) return <div className="state"><p>{err}</p><button onClick={load}>إعادة المحاولة</button></div>;
   if (!me) return <div className="state">جارٍ التحميل…</div>;
   const admin = me.user?.role === 'admin';
@@ -89,7 +89,8 @@ function Root() {
     {menu && <div className="shade" onClick={() => setMenu(false)} />}
     <div className="shell">
       <header className="topbar"><a className="logo" href="#/home"><i>{me.shop.name.replace(/^ال/, '')[0]}</i><b>{me.shop.name}</b></a><span className="today">{fullDate()}</span><Cities /><Themes /><Langs />
-        <a className="bell" href="#/products" aria-label={low ? `${low} منتجات وصلت إلى حد التنبيه` : 'المخزون'}><Icon n="bell" />{low > 0 && <b className="badge">{low}</b>}</a><span className="hello"><b>{me.user.name}</b><small>{admin ? 'مدير' : 'بائع'}</small></span></header>
+        <div className="bell-wrap"><button type="button" className={`bell ${low ? 'ring' : ''}`} aria-expanded={bellOpen} aria-label={low ? `${low} منتجات وصلت إلى حد التنبيه` : 'المخزون'} onClick={() => setBellOpen(!bellOpen)}><Icon n="bell" />{low > 0 && <b className="badge">{low}</b>}</button>
+          {bellOpen && <><div className="bell-shade" onClick={() => setBellOpen(false)} /><div className="bell-list" role="dialog" aria-label="منتجات يجب تزويدها"><h3>منتجات يجب تزويدها</h3>{low ? <ul>{lows.slice(0, 50).map((p) => <li key={p._id}><a href="#/products" onClick={() => setBellOpen(false)}><span><b><bdi>{p.name}</bdi></b>{p.ref && <small><bdi dir="ltr">{p.ref}</bdi></small>}</span><span className="neg"><Qty v={p.qty} unit={p.baseUnit} /></span></a></li>)}</ul> : <p className="muted">لا شيء. المخزون كافٍ.</p>}{low > 50 && <p className="muted">و {low - 50} منتجات أخرى</p>}</div></>}</div><span className="hello"><b>{me.user.name}</b><small>{admin ? 'مدير' : 'بائع'}</small></span></header>
       <div className="crumbs"><a href="#/home" aria-label="البداية"><Icon n="house" /></a><span>/</span>{group && <><span>{group}</span><span>/</span></>}<span>{crumb}</span><Cities /></div>
       <div className="body"><nav className="side-menu" aria-label="القائمة">{sections}<button onClick={logout}>خروج</button></nav>
       <main>{view()}</main></div>
