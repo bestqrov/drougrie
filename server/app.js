@@ -67,7 +67,12 @@ export function createApp() {
   api.post('/setup', async (req, res) => {
     const b = body(req), lim = A.limitLogin(req);
     if (await col('users').findOne({})) fail('تم إنشاء حساب المدير من قبل', 409);
-    if (process.env.NODE_ENV === 'production' && (!process.env.SETUP_KEY || b.setupKey !== process.env.SETUP_KEY)) { lim.bad(); fail('مفتاح الإعداد غير صحيح', 403); }
+    if (process.env.NODE_ENV === 'production') {
+      const key = process.env.SETUP_KEY ?? '';
+      // مفتاح قصير أو المثال المكتوب في .env.example يسهل تخمينه
+      if (key.length < 12 || key === 'change-me') fail('SETUP_KEY ضعيف أو غير محدد في الخادم. اكتب مفتاحًا من 12 حرفًا على الأقل في Coolify.', 503);
+      if (!A.sameSecret(b.setupKey, key)) { lim.bad(); fail('مفتاح الإعداد غير صحيح', 403); }
+    }
     const u = await newUser(b, 'admin');
     await transact({ _id: 'system', name: u.name, role: 'admin' }, null, async (ctx) => {
       if (await col('counters').findOne({ _id: 'setup' }, { session: ctx.session })) fail('تم الإعداد من قبل', 409);

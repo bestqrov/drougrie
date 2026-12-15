@@ -9,6 +9,7 @@ export async function hashPassword(pw) {
   const salt = randomBytes(16);
   return `${salt.toString('hex')}:${(await kdf(pw, salt, 64)).toString('hex')}`;
 }
+export const sameSecret = (a, b) => typeof a === 'string' && timingSafeEqual(Buffer.from(sha(a), 'hex'), Buffer.from(sha(b), 'hex'));
 export async function checkPassword(pw, stored) {
   const [salt, hash] = (stored ?? `${'00'.repeat(16)}:${'00'.repeat(64)}`).split(':').map((h) => Buffer.from(h, 'hex'));
   const ok = timingSafeEqual(await kdf(String(pw ?? '').slice(0, 200), salt, 64), hash);
@@ -45,7 +46,8 @@ export const needAdmin = (req, _res, next) => next(req.user?.role === 'admin' ? 
 const tries = new Map();
 export function limitLogin(req) {
   const now = Date.now();
-  if (tries.size > 5000) tries.clear();
+  // نحذف المنتهية فقط، حتى لا يمحو المهاجم عداده بملء الجدول
+  if (tries.size > 5000) for (const [ip, x] of tries) if (x.until <= now) tries.delete(ip);
   const t = tries.get(req.ip);
   if (t && t.until > now && t.n >= 10) fail('محاولات كثيرة. انتظر 15 دقيقة.', 429);
   return { bad: () => tries.set(req.ip, { n: t && t.until > now ? t.n + 1 : 1, until: now + 9e5 }), good: () => tries.delete(req.ip) };

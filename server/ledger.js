@@ -238,7 +238,7 @@ export async function returnDoc(ctx, id, input) {
   if (!orig || !['sale', 'purchase'].includes(orig.type)) fail('الفاتورة غير موجودة', 404);
   if (orig.status !== 'confirmed') fail('الفاتورة ملغاة', 409);
   if (orig.invoice) fail(`هذا البون داخل الفاتورة ${orig.invoice.number}. ألغِ الفاتورة أولًا.`, 409);
-  if (!Array.isArray(input.lines)) fail('حدد الكميات المرتجعة');
+  if (!Array.isArray(input.lines) || input.lines.length > orig.lines.length || input.lines.some((x) => !x || typeof x !== 'object')) fail('حدد الكميات المرتجعة');
   const isSale = orig.type === 'sale';
   const lines = [], moves = [], seen = new Set();
   for (const { index, qty } of input.lines) {

@@ -627,6 +627,7 @@ export const FR = {
   "لا تكرر نفس الوحدة": "Ne répétez pas la même unité",
   "تم إنشاء حساب المدير من قبل": "Le compte administrateur existe déjà",
   "مفتاح الإعداد غير صحيح": "Clé de configuration incorrecte",
+  "SETUP_KEY ضعيف أو غير محدد في الخادم. اكتب مفتاحًا من 12 حرفًا على الأقل في Coolify.": "SETUP_KEY trop faible ou absent sur le serveur. Mettez une clé d’au moins 12 caractères dans Coolify.",
   "تم الإعداد من قبل": "Configuration déjà faite",
   "اسم المستخدم أو كلمة السر غير صحيحة": "Nom d'utilisateur ou mot de passe incorrect",
   "الفاتورة غير موجودة": "Facture introuvable",
