@@ -192,4 +192,7 @@ aside{width:min(360px,92vw)}aside nav{padding:4px 10px}aside nav section{display
 @media screen and (max-width:375px){.seg.full{display:grid;grid-auto-flow:column;grid-auto-columns:1fr}.seg.full button{padding-inline:3px;font-size:.8rem;white-space:normal;line-height:1.2}.crumbs .cities button{padding-inline:7px;font-size:.82rem}.crumbs{padding-inline:10px;gap:5px}}
 @media screen and (max-width:375px){.tile{padding:12px 9px;gap:2px 7px}.tile>.ico{width:30px;height:30px;padding:6px}.tile>span:nth-of-type(1){font-size:.88rem;min-width:0;overflow-wrap:anywhere}}
 /* بالعربية: مسافة بين القائمة الجانبية والحافة اليمنى للشاشة */
-@media(min-width:861px){[dir=rtl] .side-menu{padding-inline-start:18px}[dir=rtl] .side-menu a,[dir=rtl] .side-menu button,[dir=rtl] .side-menu h2{padding-inline-start:14px}}
+@media(min-width:861px){[dir=rtl] .side-menu{padding-inline-start:30px}[dir=rtl] .side-menu a,[dir=rtl] .side-menu button,[dir=rtl] .side-menu h2{padding-inline-start:18px}}
+/* عناوين أقسام القائمة: عريضة وأكبر بكل اللغات */
+@media(min-width:861px){.side-menu h2{font-size:1rem;font-weight:800;color:var(--ink)}}
+aside nav h2{font-size:.95rem;font-weight:800;color:#fff}
