@@ -51,19 +51,44 @@ function Report({ r, rows, title }) {
 }
 
 // ---------- المنتجات ----------
+// كل صنف بلون ثابت، حتى يُعرف من أول نظرة
+const HUES = ['#2563eb', '#0e8a8a', '#7048c8', '#c46d06', '#0b8a57', '#c2410c', '#be185d', '#4d7c0f'];
+const hueOf = (c, all) => HUES[Math.max(0, all.indexOf(c)) % HUES.length];
 export function Products() {
   const { admin, branch, branches } = useApp();
   const q = useLoad('/products');
-  const [text, setText] = useState(''), [show, setShow] = useState('active'), [modal, setModal] = useState(null);
-  const rows = (q.data ?? []).filter((p) => (show === 'off' ? !p.active : p.active && (show !== 'low' || p.low)) && `${p.name} ${p.ref ?? ''} ${p.category} ${tr(p.category)}`.toLowerCase().includes(text.trim().toLowerCase()));
+  const [text, setText] = useState(''), [show, setShow] = useState('active'), [cat, setCat] = useState(''), [modal, setModal] = useState(null);
+  const all = q.data ?? [], NONE = tr('بدون صنف'), catOf = (p) => p.category || NONE;
+  const cats = [...new Set(all.filter((p) => p.active).map(catOf))].sort((a, b) => (a === NONE) - (b === NONE) || a.localeCompare(b, 'ar'));
+  const needle = text.trim().toLowerCase();
+  const rows = all.filter((p) => (show === 'off' ? !p.active : p.active && (show !== 'low' || p.low)) && (!cat || catOf(p) === cat) && `${p.name} ${p.ref ?? ''} ${p.category} ${tr(p.category)}`.toLowerCase().includes(needle));
+  const groups = Object.entries(rows.reduce((o, p) => { (o[catOf(p)] ??= []).push(p); return o; }, {})).sort(([a], [b]) => (a === NONE) - (b === NONE) || a.localeCompare(b, 'ar'));
+  const active = all.filter((p) => p.active), low = active.filter((p) => p.low).length, value = active.reduce((s, p) => s + (p.value ?? 0), 0);
   const close = (saved) => { setModal(null); if (saved) q.reload(); };
-  return <Page title="المنتجات" sub="الأثمنة والكميات المتوفرة والجرد" actions={admin && <><button disabled={!q.data?.length} onClick={() => setModal({ k: 'move' })}><Icon n="truck" />نقل بين المدن</button><button className="primary" onClick={() => setModal({ k: 'edit' })}><Icon n="plus" />منتج جديد</button></>}>
+  return <Page title="المنتجات" sub="الأثمنة والكميات المتوفرة والجرد، مرتبة حسب الصنف" actions={admin && <><button disabled={!all.length} onClick={() => setModal({ k: 'move' })}><Icon n="truck" />نقل بين المدن</button><button className="primary" onClick={() => setModal({ k: 'edit' })}><Icon n="plus" />منتج جديد</button></>}>
+    {all.length > 0 && <div className="p-stats">
+      <div><Icon n="grid" /><span>المنتجات</span><b>{active.length}</b></div>
+      <div><Icon n="tag" /><span>الأصناف</span><b>{cats.length}</b></div>
+      <button type="button" className={low ? 'bad' : ''} aria-pressed={show === 'low'} onClick={() => setShow(show === 'low' ? 'active' : 'low')}><Icon n="bell" /><span>مخزون منخفض</span><b>{low}</b></button>
+      {admin && <div><Icon n="coin" /><span>قيمة المخزون</span><b><Money v={value} cur={false} /></b></div>}
+    </div>}
     <div className="filters"><input type="search" placeholder="الاسم أو المرجع أو الصنف" aria-label="بحث" value={text} onChange={(e) => setText(e.target.value)} /><div className="seg">{[['active', 'الكل'], ['low', 'مخزون منخفض'], ['off', 'معطلة']].map(([k, t]) => <button key={k} aria-pressed={show === k} onClick={() => setShow(k)}>{t}</button>)}</div></div>
-    <State q={q} empty={!rows.length && (q.data?.length ? 'لا توجد نتائج' : 'لا توجد منتجات بعد. ابدأ بإضافة أول منتج.')}>
-      <div className="card table stack goods"><table><thead><tr><th>المنتج</th><th>المتوفر</th><th className="end">ثمن البيع</th>{admin && <><th className="end">متوسط التكلفة</th><th /></>}</tr></thead>
-        <tbody>{rows.slice(0, 300).map((p) => <tr key={p._id}><td><b><bdi>{p.name}</bdi></b>{p.ref && <small className="block muted"><bdi dir="ltr">{p.ref}</bdi></small>}{p.category && <small className="muted"> {p.category}</small>}</td><td className={p.low && (branch || p.qty <= p.minStock) ? 'neg' : ''}><Qty v={p.qty} unit={p.baseUnit} />{!branch && Object.entries(p.byBranch ?? {}).map(([k, v]) => <small key={k} className={`block ${v <= p.minStock ? 'neg' : 'muted'}`}>{branches[k]}: <Qty v={v} /></small>)}</td><td className="end"><Money v={p.price} cur={false} />{p.units.map((u) => <small key={u.name} className="block muted">{u.name}: {money(u.price)}</small>)}</td>
-          {admin && <><td className="end">{p.qty ? <Money v={Math.round((p.value / p.qty) * 1000)} cur={false} /> : '—'}</td><td className="end nowrap"><button onClick={() => setModal({ k: 'edit', p })}>تعديل</button> <button onClick={() => setModal({ k: 'count', p })}>جرد</button> <button onClick={() => setModal({ k: 'moves', p })}>الحركات</button></td></>}</tr>)}</tbody></table></div>
-      {rows.length > 300 && <p className="muted">تظهر أول 300 نتيجة. استعمل البحث.</p>}
+    {cats.length > 1 && <div className="cat-chips" role="group" aria-label="الصنف"><button aria-pressed={!cat} onClick={() => setCat('')}>كل الأصناف</button>{cats.map((c) => <button key={c} aria-pressed={cat === c} style={{ '--h': hueOf(c, cats) }} onClick={() => setCat(cat === c ? '' : c)}><i />{c}<small>{active.filter((p) => catOf(p) === c).length}</small></button>)}</div>}
+    <State q={q} empty={!rows.length && (all.length ? 'لا توجد نتائج' : 'لا توجد منتجات بعد. ابدأ بإضافة أول منتج.')}>
+      {groups.map(([c, list]) => <section key={c} className="p-group" style={{ '--h': hueOf(c, cats) }}>
+        <header><i><Icon n="tag" /></i><h2>{c}</h2><span className="count">{list.length} منتج</span>{list.some((p) => p.low) && <span className="tag red">{list.filter((p) => p.low).length} منخفض</span>}{admin && <span className="sum">قيمة المخزون: <b><Money v={list.reduce((s, p) => s + (p.value ?? 0), 0)} /></b></span>}</header>
+        <div className={`p-rows ${admin ? 'adm' : ''}`}>
+          <div className="p-head"><span>المنتج</span><span>المتوفر</span><span className="end">ثمن البيع</span>{admin && <><span className="end">متوسط التكلفة</span><span /></>}</div>
+          {list.slice(0, 300).map((p) => { const out = p.qty <= 0, warn = p.low && (branch || p.qty <= p.minStock); return <div key={p._id} className="p-row">
+            <div className="p-name"><b><bdi>{p.name}</bdi></b>{p.ref && <code dir="ltr">{p.ref}</code>}</div>
+            <div className="p-qty"><span className={`qty ${out ? 'out' : warn ? 'low' : 'ok'}`}><Qty v={p.qty} unit={p.baseUnit} /></span>{!branch && <span className="cities">{Object.entries(p.byBranch ?? {}).map(([k, v]) => <small key={k} className={v <= p.minStock ? 'neg' : ''}>{branches[k]} <b><Qty v={v} /></b></small>)}</span>}</div>
+            <div className="p-price end"><b><Money v={p.price} cur={false} /></b>{p.units.map((u) => <small key={u.name} className="block muted">{u.name}: {money(u.price)}</small>)}</div>
+            {admin && <><div className="p-cost end muted">{p.qty ? <Money v={Math.round((p.value / p.qty) * 1000)} cur={false} /> : '—'}</div>
+              <div className="p-acts"><button onClick={() => setModal({ k: 'edit', p })} title={tr('تعديل')}><Icon n="edit" /><span>تعديل</span></button><button onClick={() => setModal({ k: 'count', p })} title={tr('جرد')}><Icon n="ruler" /><span>جرد</span></button><button onClick={() => setModal({ k: 'moves', p })} title={tr('الحركات')}><Icon n="list" /><span>الحركات</span></button></div></>}
+          </div>; })}
+        </div>
+      </section>)}
+      {rows.length > 300 && <p className="muted">تظهر أول 300 نتيجة في كل صنف. استعمل البحث.</p>}
     </State>
     {modal?.k === 'edit' && <ProductForm p={modal.p} onClose={close} />}{modal?.k === 'move' && <MoveStock products={q.data} onClose={close} />}{modal?.k === 'count' && <Count p={modal.p} onClose={close} />}{modal?.k === 'moves' && <Moves p={modal.p} onClose={close} />}
   </Page>;
