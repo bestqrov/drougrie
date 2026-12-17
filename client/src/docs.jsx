@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { canInvoice, isoDay, useApp, useLoad, useSubmit, Money, Qty, Icon, Modal, Field, NumInput, Select, Account, City, cityText, CityGate, Page, State, Period, range, cents, milli, money, date, dateTime, TYPE, ACCOUNT, PAY_METHOD, EXPENSES, num } from './lib.jsx';
+import { canInvoice, isoDay, useApp, useLoad, useSubmit, Money, Qty, Icon, Modal, Field, NumInput, Select, Account, City, cityText, CityGate, Page, State, Period, range, cents, milli, money, date, dateTime, TYPE, ACCOUNT, PAY_METHOD, EXPENSES, WAIT_REASONS, num } from './lib.jsx';
 
 import { tr } from './i18n/lang.js';
 import { DeliveryNote, Invoice } from './bl.jsx';
@@ -18,6 +18,7 @@ export function Status({ d }) {
 }
 
 export function Docs({ title, types, add, expense, start }) {
+  const { admin, setBranch } = useApp(), [wait, setWait] = useState(null);
   const [type, setType] = useState((types.find((t) => t[0] === start) ?? types[0])[0]), [kinds, status = '', stage = ''] = type.split(':'), [per, setPer] = useState({ kind: 'month' }), [text, setText] = useState(''), [q, setQ] = useState(''), [page, setPage] = useState(0), [form, setForm] = useState(false);
   useEffect(() => { const t = setTimeout(() => { setQ(text); setPage(0); }, 300); return () => clearTimeout(t); }, [text]);
   const docs = useLoad(`/docs?types=${kinds}&status=${status}&stage=${stage}&page=${page}&q=${encodeURIComponent(q)}&${stage === 'open' ? '' : range(per.kind, per.from, per.to)}`);
@@ -28,12 +29,24 @@ export function Docs({ title, types, add, expense, start }) {
     <State q={docs} empty={docs.data && !docs.data.rows.length && (stage === 'open' ? 'لا شيء في الانتظار' : 'لا توجد عمليات في هذه الفترة')}>
       <div className="card table stack docs"><table><thead><tr><th>الرقم</th><th>التاريخ</th><th>{expense ? 'التصنيف' : 'الاسم'}</th><th>الحالة</th><th className="end">المبلغ</th></tr></thead>
         <tbody>{docs.data?.rows.map((d) => <tr key={d._id} className="link" onClick={() => { location.hash = `#/doc/${d._id}`; }}>
-          <td><a href={`#/doc/${d._id}`}><bdi dir="ltr">{d.number}</bdi></a></td><td><bdi dir="ltr">{dateTime(d.at)}</bdi></td><td>{d.category ?? d.party?.name ?? (d.type === 'stock_transfer' ? 'نقل' : 'زبون عابر')} <City d={d} />{d.note && <small className="muted"> — {d.note}</small>}{d.type === 'sale' && d.invoice && <span className="tag">مفوتر</span>}</td><td><Status d={d} /></td><td className="end"><Money v={d.total} cur={false} /></td>
+          <td><a href={`#/doc/${d._id}`}><bdi dir="ltr">{d.number}</bdi></a></td><td><bdi dir="ltr">{dateTime(d.at)}</bdi></td><td>{d.category ?? d.party?.name ?? (d.type === 'stock_transfer' ? 'نقل' : 'زبون عابر')} <City d={d} />{d.note && <small className="muted"> — {d.note}</small>}{d.type === 'sale' && d.invoice && <span className="tag">مفوتر</span>}{waiting(d) && d.wait && <WaitTag w={d.wait} />}</td><td><Status d={d} />{waiting(d) && <div className="order-acts" onClick={(e) => e.stopPropagation()}><a className="btn primary" href={`#/sell/${d._id}`} onClick={() => admin && setBranch(d.branch)}><Icon n="sell" />تم التسليم</a><button type="button" onClick={() => setWait(d)}><Icon n="date" />سبب الانتظار</button></div>}</td><td className="end"><Money v={d.total} cur={false} /></td>
         </tr>)}</tbody></table></div>
       <div className="pager">{page > 0 && <button onClick={() => setPage(page - 1)}>الأحدث</button>}{docs.data?.more && <button onClick={() => setPage(page + 1)}>الأقدم</button>}</div>
     </State>
     {form && <ExpenseForm onClose={() => setForm(false)} onSaved={() => { setForm(false); docs.reload(); }} />}
+    {wait && <WaitForm d={wait} onClose={() => setWait(null)} onDone={() => { setWait(null); docs.reload(); }} />}
   </Page>;
+}
+// طلبية في الانتظار: لم تُلغَ ولم تُسلَّم كلها
+const waiting = (d) => d.type === 'order' && d.status === 'confirmed' && d.stage === 'open';
+const WaitTag = ({ w }) => <span className="wait-tag" title={`${w.user.name} — ${dateTime(w.at)}`}><Icon n="date" />{w.reason}{w.note && <> — {w.note}</>}</span>;
+function WaitForm({ d, onClose, onDone }) {
+  const [reason, setReason] = useState(d.wait?.reason ?? ''), [note, setNote] = useState(d.wait?.note ?? ''), [submit, busy] = useSubmit(), other = reason === 'أخرى';
+  return <Modal title={`سبب انتظار ${d.number}`} onClose={onClose}><form onSubmit={async (e) => { e.preventDefault(); if (await submit(`/docs/${d._id}/wait`, { reason, note }, { ok: 'تم الحفظ' })) onDone(); }}>
+    <div className="reasons" role="radiogroup" aria-label="سبب الانتظار">{WAIT_REASONS.map((r) => <label key={r} className={reason === r ? 'on' : ''}><input type="radio" name="reason" checked={reason === r} onChange={() => setReason(r)} />{r}</label>)}</div>
+    <Field icon="edit" label={other ? 'الشرح' : 'ملاحظة'} hint={other ? 'إجباري' : 'اختياري'}><input required={other} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
+    <button className="primary big" disabled={busy || !reason || (other && !note.trim())}>حفظ</button>
+  </form></Modal>;
 }
 
 function ExpenseForm({ onClose, onSaved }) {
@@ -95,6 +108,7 @@ export function DocPage({ id }) {
     <div className="head noprint"><button className="icon" onClick={() => history.back()} aria-label="رجوع"><Icon n="back" /></button><h1><bdi dir="ltr">{d.number}</bdi> <Status d={d} /></h1><div className="actions">
       {d.type === 'sale' && <a className="btn primary" href="#/sell">بيع جديد</a>}
       {open && <a className="btn primary" href={`#/sell/${d._id}`} onClick={() => admin && setBranch(d.branch)}><Icon n="sell" />{d.type === 'quote' ? 'تحويل إلى بيع' : 'تسليم وبيع'}</a>}
+      {open && d.type === 'order' && <button onClick={() => setModal('wait')}><Icon n="date" />سبب الانتظار</button>}
       {open && d.type === 'order' && rest > 0 && <button onClick={() => setModal('advance')}><Icon n="coin" />تسجيل تسبيق</button>}
       {open && d.type === 'quote' && <a className="btn" href={`#/order/${d._id}`} onClick={() => admin && setBranch(d.branch)}><Icon n="order" />تحويل إلى طلبية</a>}
       {d.type === 'sale' && admin && d.status === 'confirmed' && !d.invoice && canInvoice(d.at) && <a className="btn" href={`#/invoice/bl-${d._id}`}><Icon n="list" />فاتورة</a>}
@@ -107,6 +121,7 @@ export function DocPage({ id }) {
     {d.next?.length > 0 && <p className="notice noprint">تم تحويلها إلى {d.next.map((n) => <a key={n._id} href={`#/doc/${n._id}`}><bdi dir="ltr">{n.number}</bdi> </a>)}</p>}
     {d.deposits?.length > 0 && <section className="card left noprint"><h2>التسبيق</h2><dl>{d.deposits.map((x) => <div key={x._id}><dt><a href={`#/doc/${x._id}`}><bdi dir="ltr">{x.number}</bdi></a></dt><dd><Money v={x.amount} /></dd></div>)}{d.advanceUsed > 0 && <><dt>خُصم في البونات</dt><dd><Money v={-d.advanceUsed} /></dd></>}</dl></section>}
     {d.deposit && <p className="notice noprint">تسبيق على الطلبية <a href={`#/doc/${d.deposit._id}`}><bdi dir="ltr">{d.deposit.number}</bdi></a></p>}
+    {open && d.wait && <p className="notice noprint">سبب الانتظار: <b>{d.wait.reason}</b>{d.wait.note && <> — {d.wait.note}</>} <small className="muted">({d.wait.user.name}، <bdi dir="ltr">{dateTime(d.wait.at)}</bdi>)</small></p>}
     {left.length > 0 && <section className="card left noprint"><h2>الباقي للتسليم</h2><dl>{left.map((l, i) => <div key={i}><dt><bdi>{l.name}</bdi></dt><dd><Qty v={l.qty - l.doneQty} unit={l.unit} /></dd></div>)}</dl></section>}
     {d.cancelledBy && !d.cancelledBy._id && <p className="notice noprint">ألغاها {d.cancelledBy.user.name} — السبب: {d.cancelledBy.reason}</p>}
     {d.cancelledBy?._id && <p className="notice noprint">أُلغيت بالعملية <a href={`#/doc/${d.cancelledBy._id}`}><bdi dir="ltr">{d.cancelledBy.number}</bdi></a> من طرف {d.cancelledBy.user.name} — السبب: {d.cancelledBy.reason}</p>}
@@ -115,6 +130,7 @@ export function DocPage({ id }) {
     {d.type === 'invoice' && !d.party.ice && <p className="notice noprint">لا يوجد ICE لهذا الزبون في الفاتورة. إن كان شركة، ألغِ الفاتورة وأضف ICE في حسابه ثم أعد إنشاءها.</p>}
     {d.type === 'sale' || promised ? <DeliveryNote doc={d} shop={shop} /> : d.type === 'invoice' ? <Invoice doc={d} shop={shop} /> : <Paper doc={d} shop={shop} branches={branches} />}
     <p className="muted noprint">سجلها {d.user.name}{admin && d.type === 'sale' && <> — التكلفة <Money v={d.r.cost} />، الربح <Money v={d.r.sales - d.r.cost} /></>}</p>
+    {modal === 'wait' && <WaitForm d={d} onClose={() => setModal('')} onDone={() => { setModal(''); q.reload(); }} />}
     {modal === 'cancel' && <Cancel d={d} onClose={() => setModal('')} onDone={() => { setModal(''); q.reload(); }} />}
     {modal === 'advance' && <Advance d={d} rest={rest} onClose={() => setModal('')} onDone={() => { setModal(''); q.reload(); }} />}
     {modal === 'return' && <Return d={d} onClose={() => setModal('')} />}

@@ -197,6 +197,21 @@ export async function promise(ctx, input) {
   await audit(ctx, type === 'quote' ? 'دوفي' : 'طلبية', `${doc.number} — ${dh(total)} درهم`);
   return { _id: doc._id, number: doc.number };
 }
+// سبب انتظار الطلبية: يُسجل ويظهر في لائحة الطلبيات، مع تاريخ كل تغيير
+export const WAIT_REASONS = [
+  'السلعة غير متوفرة في المخزون', 'في انتظار وصول السلعة من المورد', 'في انتظار نقل السلعة من المدينة الأخرى',
+  'السلعة قيد التحضير (قص، خلط، تعبئة)', 'في انتظار تأكيد الزبون (لون، مقاس، كمية)', 'في انتظار التسبيق أو الأداء',
+  'في انتظار التوصيل', 'الزبون طلب تأجيل التسليم', 'الزبون لم يأت لأخذها', 'لم نتمكن من الاتصال بالزبون', 'أخرى',
+];
+export async function setWait(ctx, id, input) {
+  const o = await openSource(ctx, id, ctx.role === 'admin' ? { $in: BRANCH_IDS } : branchOf(ctx), ['order']);
+  const reason = oneOf(input.reason, WAIT_REASONS, 'سبب الانتظار');
+  const note = str(input.note, 'الشرح', { max: 300, required: reason === 'أخرى' });
+  const wait = { reason, note, user: ctx.user, at: ctx.at };
+  await col('docs').updateOne({ _id: o._id }, { $set: { wait }, $push: { waits: { $each: [wait], $slice: -50 } } }, { session: ctx.session });
+  await audit(ctx, 'سبب الانتظار', `${o.number} — ${reason}${note ? ` — ${note}` : ''}`);
+  return { _id: o._id, number: o.number };
+}
 async function cancelPromise(ctx, o, reason) {
   if (o.stage === 'done' || o.next.length) fail(`تم تحويل ${o.number} من قبل. ألغِ ${o.next[0]?.number ?? ''} أولًا.`, 409);
   if (o.advance) fail(`لهذه الطلبية تسبيق. يجب أن يلغي المدير الوصل ${o.deposits[0].number} أولًا ليرجع المال إلى الزبون.`, 409);

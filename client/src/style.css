@@ -240,3 +240,6 @@ img.mark{flex:none;object-fit:contain;background:#fff;border-radius:8px}.brand i
 .steps{display:grid;gap:6px;margin:6px 0;padding-inline-start:22px;list-style:decimal}.steps li{padding-inline-start:4px}
 .drive.setup{padding:14px 18px 18px;gap:12px}
 .inv-check{padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--soft);font-weight:500}
+.order-acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}.order-acts>*{min-height:34px;padding:4px 10px;font-size:.86rem}.order-acts .ico{width:16px;height:16px}
+.wait-tag{display:flex;gap:5px;align-items:center;margin-top:4px;font-size:.84rem;color:var(--amber)}.wait-tag .ico{width:15px;height:15px;flex:none}
+.reasons{display:grid;gap:6px}.reasons label{display:flex;gap:10px;align-items:center;padding:9px 12px;border:1px solid var(--line);border-radius:10px;cursor:pointer}.reasons label.on{border-color:var(--deep);background:var(--soft);font-weight:500}.reasons input{width:18px;min-height:18px;accent-color:var(--deep)}

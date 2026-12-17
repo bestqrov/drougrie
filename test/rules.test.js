@@ -546,3 +546,18 @@ test('بيع مع فاتورة مباشرة: بون وفاتورة في عملي
   bad(await admin('POST', '/sales', { partyId: c, paid: 20000, lines: line, invoice: true, tvaPaid: 99999 }), 400);
   assert.equal((await prod(id)).qty, before);
 });
+
+test('سبب انتظار الطلبية: لائحة محددة، و«أخرى» بشرح', async () => {
+  const id = await mk({ qty: 5000, cost: 1000 }), c = await party('customer');
+  const o = ok(await seller('POST', '/promises', { type: 'order', partyId: c, lines: [{ productId: id, unit: 'حبة', qty: 1000 }] }));
+  bad(await seller('POST', `/docs/${o._id}/wait`, { reason: 'سبب مخترع' }), 400);
+  bad(await seller('POST', `/docs/${o._id}/wait`, { reason: 'أخرى' }), 400);
+  ok(await seller('POST', `/docs/${o._id}/wait`, { reason: 'الزبون لم يأت لأخذها' }));
+  ok(await seller('POST', `/docs/${o._id}/wait`, { reason: 'أخرى', note: 'العطلة' }));
+  const d = ok(await seller('GET', `/docs/${o._id}`));
+  assert.deepEqual([d.wait.reason, d.wait.note, d.waits.length], ['أخرى', 'العطلة', 2]);
+  const other = client('agadir');
+  ok(await other('POST', '/login', { username: 'boss', password: 'password1' }));
+  ok(await seller('POST', '/sales', { from: o._id, partyId: c, paid: 2000, lines: [{ productId: id, unit: 'حبة', qty: 1000 }] }));
+  bad(await seller('POST', `/docs/${o._id}/wait`, { reason: 'في انتظار التوصيل' }), 409);
+});

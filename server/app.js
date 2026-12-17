@@ -142,6 +142,7 @@ export function createApp() {
   api.post('/promises', op((c, b) => L.promise(c, b)));
   api.post('/docs/:id/advance', op((c, b, q) => L.advance(c, q.params.id, b)));
   api.post('/payments', op((c, b) => L.payment(c, b)));
+  api.post('/docs/:id/wait', op((c, b, q) => L.setWait(c, q.params.id, b)));
   api.post('/invoices', admin, op((c, b) => L.invoice(c, b)));
   api.post('/purchases', admin, op((c, b) => L.purchase(c, b)));
   api.post('/expenses', admin, op((c, b) => L.expense(c, b)));
