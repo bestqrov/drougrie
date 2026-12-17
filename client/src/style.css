@@ -308,3 +308,4 @@ img.mark{flex:none;object-fit:contain;background:#fff;border-radius:8px}.brand i
 .backup-cols>.mail-box{margin-top:0;padding-top:0;border-top:0}
 .topbar .logout{display:flex;align-items:center;gap:6px;min-height:36px;padding:6px 12px;border:1px solid #ffffff38;border-radius:999px;background:#ffffff14;color:#fff;font-weight:600;cursor:pointer}.topbar .logout:hover{background:#dc262699;border-color:#dc2626}.topbar .logout .ico{width:17px;height:17px}
 @media(max-width:860px){.topbar .logout{padding:6px 9px}.topbar .logout span{display:none}}
+.topbar .gear{padding:6px 9px;text-decoration:none}.topbar .gear:hover{background:#ffffff30;border-color:#ffffff60}.topbar .gear.on{background:#ffffff30}
