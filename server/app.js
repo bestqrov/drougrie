@@ -17,12 +17,14 @@ const SALE_TYPES = ['sale', 'sale_return', 'payment_in', 'quote', 'order'];
 
 // التكلفة والربح لا تصل أبدًا إلى متصفح البائع
 // البائع يرى مخزون مدينته فقط؛ المدير يرى المدينة المختارة أو المجموع، مع كمية كل مدينة.
-const viewProduct = (req, { stock, branchPrices, ...p }) => {
+const viewProduct = (req, { stock, branchPrices, branchMin, ...p }) => {
   // الثمن المعروض هو ثمن المدينة المختارة؛ المدير يرى أيضًا ثمن كل مدينة
   Object.assign(p, L.cityPrices({ ...p, branchPrices }, req.branch));
   if (isAdmin(req)) p.prices = Object.fromEntries(BRANCH_IDS.map((b) => [b, L.cityPrices({ ...p, branchPrices }, b).price]));
   const at = (b) => stockOf({ stock }, b), ids = req.branch ? [req.branch] : BRANCH_IDS, sum = (k) => ids.reduce((s, b) => s + at(b)[k], 0);
-  Object.assign(p, { qty: sum('qty'), low: ids.some((b) => at(b).qty <= p.minStock) });
+  const min = (b) => L.cityMin({ ...p, branchMin }, b);
+  Object.assign(p, { qty: sum('qty'), low: ids.some((b) => at(b).qty <= min(b)), minStock: req.branch ? min(req.branch) : Math.min(...BRANCH_IDS.map(min)) });
+  if (isAdmin(req)) p.mins = Object.fromEntries(BRANCH_IDS.map((b) => [b, min(b)]));
   if (isAdmin(req)) Object.assign(p, { value: sum('value'), byBranch: Object.fromEntries(BRANCH_IDS.map((b) => [b, at(b).qty])) });
   return p;
 };
@@ -216,7 +218,9 @@ export function createApp() {
   // ---- المنتجات ----
   api.get('/products', async (req, res) => res.json((await col('products').find().sort({ name: 1 }).toArray()).map((p) => viewProduct(req, p))));
   api.post('/products', admin, op(async (c, b) => {
-    const p = { ...readProduct(b), stock: {} };
+    const p = { ...readProduct(b), stock: {} }, city = c.home ?? (BRANCH_IDS.includes(b.branch) ? b.branch : null);
+    // منتج جديد: حد التنبيه لمدينته فقط
+    if (city) Object.assign(p, { branchMin: { [city]: p.minStock }, minStock: 0 });
     await col('products').insertOne(p, { session: c.session });
     await L.audit(c, 'إضافة منتج', p.name);
     if (b.qty) await L.countStock(c, p._id, { qty: b.qty, cost: b.cost, branch: b.branch }, true);
@@ -237,6 +241,9 @@ export function createApp() {
       p.price = old.price;
       p.units = p.units.map((u) => ({ ...u, price: old.units.find((x) => x.name === u.name)?.price ?? u.price }));
       p[`branchPrices.${city}`] = own;
+      was.minStock = L.cityMin(old, city);
+      p[`branchMin.${city}`] = p.minStock;
+      p.minStock = old.minStock ?? 0;
     }
     await col('products').updateOne({ _id }, { $set: p }, o);
     await L.audit(c, 'تعديل منتج', p.name, was, shown);
@@ -323,13 +330,13 @@ export function createApp() {
       col('cashMoves').aggregate([{ $match: { ...m.$match, kind: { $ne: 'transfer' } } }, { $group: { _id: null, in: { $sum: { $max: ['$amount', 0] } }, out: { $sum: { $min: ['$amount', 0] } }, collected: { $sum: { $cond: [{ $eq: ['$kind', 'payment_in'] }, '$amount', 0] } } } }]).toArray(),
       col('accounts').find().toArray(),
       col('parties').aggregate([{ $match: { balance: { $gt: 0 }, ...(req.branch && { $or: [{ kind: 'supplier' }, { branch: req.branch }] }) } }, { $group: { _id: '$kind', amount: { $sum: '$balance' }, count: { $sum: 1 } } }]).toArray(),
-      col('products').find().project({ name: 1, baseUnit: 1, minStock: 1, active: 1, stock: 1 }).toArray(),
+      col('products').find().project({ name: 1, baseUnit: 1, minStock: 1, branchMin: 1, active: 1, stock: 1 }).toArray(),
       col('docs').aggregate([m, { $group: { _id: '$branch', ...sums } }]).toArray(),
       col('docs').aggregate([{ $match: { ...m.$match, type: 'sale', status: 'confirmed' } }, { $unwind: '$lines' }, { $group: { _id: '$lines.productId', name: { $last: '$lines.name' }, unit: { $last: '$lines.baseUnit' }, qty: { $sum: { $subtract: ['$lines.baseQty', { $ifNull: ['$lines.retBase', 0] }] } }, sales: { $sum: { $subtract: ['$lines.net', '$lines.retNet'] } } } }, { $match: { qty: { $gt: 0 } } }, { $sort: { sales: -1 } }, { $limit: 8 }]).toArray(),
     ]);
     const acc = balances(accounts, req.branch), ids = req.branch ? [req.branch] : BRANCH_IDS;
     const stockValue = (b) => products.reduce((s, p) => s + stockOf(p, b).value, 0);
-    const low = ids.flatMap((branch) => products.filter((p) => p.active && stockOf(p, branch).qty <= p.minStock).map((p) => ({ _id: p._id, branch, name: p.name, baseUnit: p.baseUnit, qty: stockOf(p, branch).qty }))).sort((a, b) => a.qty - b.qty).slice(0, 50);
+    const low = ids.flatMap((branch) => products.filter((p) => p.active && stockOf(p, branch).qty <= L.cityMin(p, branch)).map((p) => ({ _id: p._id, branch, name: p.name, baseUnit: p.baseUnit, qty: stockOf(p, branch).qty }))).sort((a, b) => a.qty - b.qty).slice(0, 50);
     const branches = ids.map((b) => ({ sales: 0, cost: 0, expense: 0, other: 0, ...cities.find((c) => c._id === b), _id: b, ...balances(accounts, b), stockValue: stockValue(b) }));
     res.json({ totals: tot[0] ?? { sales: 0, cost: 0, expense: 0, other: 0, count: 0 }, days, cats, flows: flows[0] ?? { in: 0, out: 0, collected: 0 }, cash: acc.cash, bank: acc.bank, receivable: debts.find((d) => d._id === 'customer') ?? { amount: 0, count: 0 }, payable: debts.find((d) => d._id === 'supplier') ?? { amount: 0, count: 0 }, stockValue: branches.reduce((s, b) => s + b.stockValue, 0), branches, low, top });
   });

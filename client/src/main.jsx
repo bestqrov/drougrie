@@ -25,15 +25,7 @@ const MENU = [
   ['الإدارة', [['settings', 'gear', 'الإعدادات', 1]]],
 ];
 const PARENT = { buy: 'purchases', invoice: 'invoices', quote: 'quotes', order: 'orders' };
-const THEMES = [['blue', 'أزرق', '#3b82f6'], ['green', 'أخضر', '#1fd08a'], ['cyan', 'سماوي', '#62d0e2'], ['orange', 'برتقالي', '#ff7a2b'], ['purple', 'بنفسجي', '#5b5286'], ['red', 'أحمر', '#d5524f']];
-const stored = () => { try { return localStorage.getItem('theme'); } catch { return null; } };
-const firstTheme = THEMES.some((t) => t[0] === stored()) ? stored() : 'blue';
-document.documentElement.dataset.theme = firstTheme;
-function Themes() {
-  const [cur, setCur] = useState(firstTheme);
-  const pick = (k) => { setCur(k); document.documentElement.dataset.theme = k; try { localStorage.setItem('theme', k); } catch { /* التخزين معطل */ } };
-  return <div className="themes" role="group" aria-label="لون الواجهة">{THEMES.map(([k, t, c]) => <button key={k} aria-label={t} title={t} aria-pressed={cur === k} onClick={() => pick(k)}><i style={{ background: c }} /></button>)}</div>;
-}
+document.documentElement.dataset.theme = 'blue';
 const route = () => location.hash.slice(2).split('/');
 // صفحات تسجيل العمليات: الشريك يعمل فيها في مدينته فقط
 const OPS = ['sell', 'quote', 'order', 'buy', 'invoice'];
@@ -98,16 +90,16 @@ function Root() {
     {driveSetup && <DriveSetup onClose={() => setDriveSetup(false)} />}
     <aside className={menu ? 'open' : ''}>
       <div className="brand"><Mark shop={me.shop} /><span>{me.shop.name}</span></div>
-      <div className="who"><div className="avatar"><Icon n="user" /></div><div><b>{me.user.name}</b><small>{role(me.user)}</small></div><button className="icon" aria-label="تسجيل الخروج" title="تسجيل الخروج" onClick={logout}><Icon n="out" /></button></div>
-      <nav>{sections}</nav><Themes />
+      <div className="who"><div className="avatar"><Icon n="user" /></div><div><b>{me.user.name}</b><small>{role(me.user)}</small></div></div>
+      <nav>{sections}</nav>
     </aside>
     {menu && <div className="shade" onClick={() => setMenu(false)} />}
     <div className="shell">
-      <header className="topbar"><a className="logo" href="#/home"><Mark shop={me.shop} /><b>{me.shop.name}</b></a><span className="today">{fullDate()}</span><Cities /><Themes /><Langs />
+      <header className="topbar"><a className="logo" href="#/home"><Mark shop={me.shop} /><b>{me.shop.name}</b></a><span className="today">{fullDate()}</span><Cities /><Langs />
         <div className="bell-wrap"><button type="button" className={`bell ${low ? 'ring' : ''}`} aria-expanded={bellOpen} aria-label={low ? `${low} منتجات وصلت إلى حد التنبيه` : 'المخزون'} onClick={() => setBellOpen(!bellOpen)}><Icon n="bell" />{low > 0 && <b className="badge">{low}</b>}</button>
-          {bellOpen && <><div className="bell-shade" onClick={() => setBellOpen(false)} /><div className="bell-list" role="dialog" aria-label="منتجات يجب تزويدها"><h3>منتجات يجب تزويدها</h3>{low ? <ul>{lows.slice(0, 50).map((p) => <li key={p._id}><a href="#/products" onClick={() => setBellOpen(false)}><span><b><bdi>{p.name}</bdi></b>{p.ref && <small><bdi dir="ltr">{p.ref}</bdi></small>}</span><span className="neg"><Qty v={p.qty} unit={p.baseUnit} /></span></a></li>)}</ul> : <p className="muted">لا شيء. المخزون كافٍ.</p>}{low > 50 && <p className="muted">و {low - 50} منتجات أخرى</p>}</div></>}</div><span className="hello"><b>{me.user.name}</b><small>{role(me.user)}</small></span></header>
+          {bellOpen && <><div className="bell-shade" onClick={() => setBellOpen(false)} /><div className="bell-list" role="dialog" aria-label="منتجات يجب تزويدها"><h3>منتجات يجب تزويدها</h3>{low ? <ul>{lows.slice(0, 50).map((p) => <li key={p._id}><a href="#/products" onClick={() => setBellOpen(false)}><span><b><bdi>{p.name}</bdi></b>{p.ref && <small><bdi dir="ltr">{p.ref}</bdi></small>}</span><span className="neg"><Qty v={p.qty} unit={p.baseUnit} /></span></a></li>)}</ul> : <p className="muted">لا شيء. المخزون كافٍ.</p>}{low > 50 && <p className="muted">و {low - 50} منتجات أخرى</p>}</div></>}</div><span className="hello"><b>{me.user.name}</b><small>{role(me.user)}</small></span><button type="button" className="logout" onClick={logout} title="تسجيل الخروج"><Icon n="out" /><span>خروج</span></button></header>
       <div className="crumbs"><a href="#/home" aria-label="البداية"><Icon n="house" /></a><span>/</span>{group && <><span>{group}</span><span>/</span></>}<span>{crumb}</span><Cities /></div>
-      <div className="body"><nav className="side-menu" aria-label="القائمة">{sections}<button onClick={logout}>خروج</button></nav>
+      <div className="body"><nav className="side-menu" aria-label="القائمة">{sections}</nav>
       <main>{home && city !== home && <div className="readonly" role="status"><Icon n="eye" /><span>{city ? `أنت تطلع على ${me.branches[city]}` : 'أنت تطلع على كل المدن'}: للاطلاع فقط. العمليات تُسجل في {me.branches[home]}.</span><button type="button" onClick={() => setBranch(home)}>الرجوع إلى {me.branches[home]}</button></div>}<TransitBanner page={`${cur}${id ?? ''}`} />{admin && cur !== 'settings' && isStale(me.shop.lastBackup, 3) && <div className="backup-nag" role="status"><Icon n="bell" /><span>{me.shop.lastBackup ? 'مرت أكثر من 3 أيام على آخر نسخة احتياطية.' : 'لم تُحفظ أي نسخة احتياطية بعد.'}</span><button type="button" className="primary" onClick={backupNow}>حفظ نسخة الآن</button></div>}{view()}<Copy /></main></div>
     </div>
     <div className="tabs">{tabs.map(([k, i, t]) => Link([k, i, { home: 'الرئيسية', sell: 'بيع' }[k] ?? t]))}<button onClick={() => setMenu(!menu)} aria-expanded={menu}><Icon n="more" /><span>المزيد</span></button></div>

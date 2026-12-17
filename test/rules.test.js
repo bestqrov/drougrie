@@ -625,6 +625,13 @@ test('الشركاء: كل شريك يكتب في مدينته، ويقرأ ال
   ok(await pa('PUT', `/products/${id}`, { name: 'p-shared', baseUnit: 'حبة', units: [], price: 2500 }));
   const seenBy = async (c) => ok(await c('GET', '/products')).find((p) => p._id === id);
   assert.deepEqual([(await seenBy(pa)).price, (await seenBy(admin)).price, (await seenBy(pa)).name], [2500, 2000, 'p-shared']);
+  // حد التنبيه مستقل لكل مدينة
+  ok(await pa('PUT', `/products/${id}`, { name: 'p-shared', baseUnit: 'حبة', units: [], price: 2500, minStock: 9000 }));
+  assert.deepEqual([(await seenBy(pa)).minStock, (await seenBy(admin)).minStock], [9000, 0]);
+  // منتج جديد من الشريك: مخزونه وحده في مدينته
+  const nw = ok(await pa('POST', '/products', { name: 'p-aga-new', baseUnit: 'حبة', units: [], price: 100, minStock: 2000, qty: 1000, cost: 50 }));
+  const np = ok(await all('GET', '/products')).find((p) => p._id === nw._id);
+  assert.deepEqual([np.byBranch.agadir, np.byBranch.marrakech, np.mins.agadir, np.mins.marrakech, np.low], [1000, 0, 2000, 0, true]);
   ok(await pa('POST', `/products/${id}/count`, { qty: 3000, cost: 1000 }));
   const sa = ok(await pa('POST', '/sales', { paid: 2500, lines: [{ productId: id, unit: 'حبة', qty: 1000 }] }));
   const d = ok(await pa('GET', `/docs/${sa._id}`));

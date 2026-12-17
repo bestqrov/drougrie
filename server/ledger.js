@@ -97,6 +97,9 @@ function checkQty(qty, unit) {
   if (WHOLE_UNITS.includes(unit) && qty % 1000) fail(`الكمية بوحدة "${unit}" يجب أن تكون عددًا صحيحًا`);
 }
 // ثمن البيع في مدينة: ثمن المدينة إن وُجد، وإلا الثمن العام
+// حد تنبيه المخزون خاص بكل مدينة؛ الحد العام يبقى احتياطيًا
+export const cityMin = (p, branch) => p.branchMin?.[branch] ?? p.minStock ?? 0;
+
 export function cityPrices(p, branch) {
   const c = branch && p.branchPrices?.[branch];
   if (!c) return { price: p.price, units: p.units };

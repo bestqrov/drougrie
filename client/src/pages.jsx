@@ -68,21 +68,21 @@ export function Products() {
   </Page>;
 }
 export function ProductForm({ p, onClose, bare, name }) {
-  const { branch, branches } = useApp(), [city, setCity] = useState(branch);
+  const { branch, branches, home } = useApp(), [city, setCity] = useState(home ?? branch);
   const [f, set] = useState({ name: p?.name ?? name ?? '', ref: p?.ref ?? '', category: p?.category ?? '', baseUnit: p?.baseUnit ?? 'حبة', price: plain(p?.price, 100), minStock: plain(p?.minStock, 1000), active: p?.active ?? true, qty: '', cost: '', units: (p?.units ?? []).map((u) => ({ name: u.name, factor: plain(u.factor, 1000), price: plain(u.price, 100) })) });
   const [submit, busy] = useSubmit(), [del, setDel] = useState(false);
   const up = (k) => (v) => set({ ...f, [k]: v?.target ? v.target.value : v }), unit = (i, o) => set({ ...f, units: f.units.map((u, j) => (j === i ? { ...u, ...o } : u)) });
   const body = { ...f, branch: city || undefined, price: cents(f.price), minStock: milli(f.minStock), qty: milli(f.qty), cost: cents(f.cost), units: f.units.map((u) => ({ name: u.name, factor: milli(u.factor), price: cents(u.price) })) };
   const gain = body.price > 0 && body.cost > 0 ? body.price - body.cost : null;
-  const bad = [body.price, body.minStock, body.qty, body.cost].includes(null) || body.units.some((u) => !u.factor || u.price === null) || (!p && body.qty > 0 && !city);
+  const bad = [body.price, body.minStock, body.qty, body.cost].includes(null) || body.units.some((u) => !u.factor || u.price === null) || (!p && !bare && !city);
   return <Modal title={p ? 'تعديل منتج' : 'منتج جديد'} onClose={() => onClose()}><form onSubmit={async (e) => { e.preventDefault(); const r = await submit(p ? `/products/${p._id}` : '/products', body, { method: p ? 'PUT' : 'POST', ok: 'تم الحفظ' }); if (r) onClose(r._id); }}>
     <Field icon="box" label="اسم المنتج"><input autoFocus required value={f.name} onChange={up('name')} placeholder="مثال: صباغة بيضاء 5 لتر" /></Field>
     <Field icon="id" label="المرجع" hint="يظهر في البون"><input dir="ltr" value={f.ref} onChange={up('ref')} placeholder="SIL NR" /></Field>
     <Field icon="grid" label="الصنف"><Select value={f.category} onChange={up('category')} options={[['', 'اختر الصنف…'], ...(p?.category && !CATEGORIES.includes(p.category) ? [p.category] : []), ...CATEGORIES]} /></Field>
     <div className="three"><Field icon="ruler" label="الوحدة الأساسية"><Select value={f.baseUnit} onChange={up('baseUnit')} options={UNITS} /></Field><Field icon="tag" label={`ثمن بيع ال${f.baseUnit} (درهم)`} hint={p ? (branch ? `في ${branches[branch]} فقط` : 'الثمن العام') : undefined}><NumInput required value={f.price} onChange={up('price')} placeholder="0,00" /></Field></div>
-    {!p && !bare && !branch && <Choice icon="pin" label="المدينة" hint="أين توجد هذه الكمية؟" value={city} onChange={setCity} options={Object.entries(branches)} />}
+    {!p && !bare && <Choice icon="pin" label="المدينة" hint="المخزون وحد التنبيه لهذه المدينة" value={city} onChange={setCity} options={home ? [[home, branches[home]]] : Object.entries(branches)} />}
     {!p && !bare && <div className="two"><Field icon="list" label="الكمية الموجودة الآن"><NumInput value={f.qty} onChange={up('qty')} placeholder="0" /></Field><Field icon="coin" label={`تكلفة شراء ال${f.baseUnit} (درهم)`} hint="لحساب الربح"><NumInput value={f.cost} onChange={up('cost')} placeholder="0" required={body.qty > 0} /></Field></div>}
-    <More open={p && (p.minStock > 0 || p.units.length > 0)}><Field icon="bell" label="نبهني عند وصول المخزون إلى" hint="في كل مدينة"><NumInput value={f.minStock} onChange={up('minStock')} placeholder="0" /></Field>
+    <More open={p && (p.minStock > 0 || p.units.length > 0)}><Field icon="bell" label="نبهني عند وصول المخزون إلى" hint={city ? `في ${branches[city]} فقط` : 'لكل مدينة بدون حد خاص'}><NumInput value={f.minStock} onChange={up('minStock')} placeholder="0" /></Field>
       <fieldset><legend>وحدات إضافية للبيع أو الشراء</legend>{f.units.map((u, i) => <div className="row inputs" key={i}><Select aria-label="الوحدة" value={u.name} onChange={(v) => unit(i, { name: v })} options={UNITS} /><span>=</span><NumInput aria-label="عدد الوحدات الأساسية" value={u.factor} onChange={(v) => unit(i, { factor: v })} placeholder="100" /><span>{f.baseUnit}</span><NumInput aria-label="ثمن البيع" value={u.price} onChange={(v) => unit(i, { price: v })} placeholder="ثمن البيع" /><button type="button" className="icon" aria-label="إزالة الوحدة" onClick={() => set({ ...f, units: f.units.filter((_, j) => j !== i) })}><Icon n="x" /></button></div>)}
       <button type="button" onClick={() => set({ ...f, units: [...f.units, { name: UNITS.find((u) => u !== f.baseUnit && !f.units.some((x) => x.name === u)), factor: '', price: '' }] })} disabled={f.units.length >= UNITS.length - 1}><Icon n="plus" />إضافة وحدة (مثلًا: لفة = 100 متر)</button></fieldset>
       {p && <label className="check"><input type="checkbox" checked={f.active} onChange={(e) => set({ ...f, active: e.target.checked })} />المنتج متاح للبيع</label>}
