@@ -124,7 +124,7 @@ function Login() {
   const inp = (k, p = {}) => <input required value={f[k] ?? ''} onChange={(e) => set({ ...f, [k]: e.target.value })} {...p} />;
   const go = async (e) => {
     e.preventDefault(); setBusy(true); setErr('');
-    try { await api(first ? '/setup' : '/login', { method: 'POST', body: f }); location.reload(); } catch (x) { setErr(x.message); setBusy(false); }
+    try { await api(first ? '/setup' : '/login', { method: 'POST', body: f }); try { localStorage.removeItem('branch'); } catch { /* */ } location.hash = '#/home'; location.reload(); } catch (x) { setErr(x.message); setBusy(false); }
   };
   const row = (icon, label, input, extra, hint) => <div className="entry"><label><Icon n={icon} /><span><small>{label}</small>{input}</span></label>{extra}{hint && <p>{hint}</p>}</div>;
   return <div className="gate"><svg className="waves" viewBox="0 0 1440 900" preserveAspectRatio="none" aria-hidden="true"><path d="M1440 130C1190 190 1130 330 1040 520S760 800 620 900H1440Z" /><path d="M0 700C130 560 330 530 500 610S760 820 800 900H0Z" /></svg>
