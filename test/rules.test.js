@@ -457,7 +457,7 @@ test('كل مستخدم يغير كلمة سره بنفسه، والجلسات �
 
 test('البنك لا ينزل تحت الصفر', async () => {
   const { bank } = ok(await admin('GET', '/cash?account=bank'));
-  bad(await admin('POST', '/expenses', { amount: bank + 1, category: 'أخرى', account: 'bank' }), 409);
+  bad(await admin('POST', '/expenses', { amount: bank + 1, category: 'أخرى', note: 'x', account: 'bank' }), 409);
   bad(await admin('POST', '/cash/move', { type: 'transfer', amount: bank + 1, account: 'bank' }), 409);
 });
 
@@ -519,4 +519,10 @@ test('النسخة اليومية بالبريد: كلمة السر لا تخر�
     assert.ok(ok(await admin('GET', '/mail-backup')).error);
     ok(await admin('DELETE', '/mail-backup'));
   } finally { smtp.close(); for (const k of ['SMTP_HOST', 'SMTP_PORT', 'SMTP_INSECURE']) delete process.env[k]; }
+});
+
+test('مصروف «أخرى»: الشرح إجباري', async () => {
+  bad(await admin('POST', '/expenses', { category: 'أخرى', amount: 100, note: '  ' }), 400);
+  ok(await admin('POST', '/expenses', { category: 'أخرى', amount: 100, note: 'إصلاح الباب' }));
+  ok(await admin('POST', '/expenses', { category: 'الماء', amount: 100 }));
 });

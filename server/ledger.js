@@ -378,8 +378,10 @@ export async function payment(ctx, input) {
 }
 
 export async function expense(ctx, input) {
-  const amount = int(input.amount, 'المبلغ', 1);
-  const doc = await createDoc(ctx, 'expense', { branch: branchOf(ctx, input), category: oneOf(input.category, EXPENSES, 'التصنيف'), total: amount, paid: amount, account: oneOf(input.account ?? 'cash', ACCOUNTS, 'طريقة الأداء'), note: str(input.note, 'الملاحظة', { max: 500 }), r: { expense: amount } });
+  const amount = int(input.amount, 'المبلغ', 1), category = oneOf(input.category, EXPENSES, 'التصنيف');
+  // «أخرى» لا تقول شيئًا: الشرح إجباري حتى يُفهم المصروف لاحقًا
+  const note = str(input.note, 'شرح المصروف', { max: 500, required: category === 'أخرى' });
+  const doc = await createDoc(ctx, 'expense', { branch: branchOf(ctx, input), category, total: amount, paid: amount, account: oneOf(input.account ?? 'cash', ACCOUNTS, 'طريقة الأداء'), note, r: { expense: amount } });
   await moveCash(ctx, doc, doc.account, -amount);
   await audit(ctx, 'مصروف', `${doc.number} — ${doc.category} — ${dh(amount)} درهم`);
   return { _id: doc._id, number: doc.number };

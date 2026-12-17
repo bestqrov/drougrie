@@ -39,13 +39,14 @@ export function Docs({ title, types, add, expense, start }) {
 function ExpenseForm({ onClose, onSaved }) {
   const [f, set] = useState({ category: EXPENSES[0], amount: '', account: 'cash', note: '' });
   const [submit, busy] = useSubmit();
-  const amount = cents(f.amount);
+  const amount = cents(f.amount), other = f.category === 'أخرى';
   return <Modal title="مصروف جديد" onClose={onClose}><CityGate text="مصروف أي مدينة؟"><form onSubmit={async (e) => { e.preventDefault(); if (await submit('/expenses', { ...f, amount }, { ok: 'تم تسجيل المصروف' })) onSaved(); }}>
     <Field icon="tag" label="التصنيف"><Select value={f.category} onChange={(v) => set({ ...f, category: v })} options={EXPENSES} /></Field>
     <Field icon="coin" label="المبلغ (درهم)"><NumInput autoFocus value={f.amount} onChange={(v) => set({ ...f, amount: v })} /></Field>
     <Field icon="cash" label="مؤدى من"><Account value={f.account} onChange={(v) => set({ ...f, account: v })} /></Field>
-    <Field icon="edit" label="ملاحظة"><input value={f.note} onChange={(e) => set({ ...f, note: e.target.value })} /></Field>
-    <button className="primary big" disabled={busy || !(amount > 0)}>تسجيل المصروف</button>
+    {other ? <Field icon="edit" label="شرح المصروف" hint="إجباري"><input required value={f.note} placeholder={tr('مثلًا: إصلاح الباب، شراء أكياس…')} onChange={(e) => set({ ...f, note: e.target.value })} /></Field>
+      : <Field icon="edit" label="ملاحظة"><input value={f.note} onChange={(e) => set({ ...f, note: e.target.value })} /></Field>}
+    <button className="primary big" disabled={busy || !(amount > 0) || (other && !f.note.trim())}>تسجيل المصروف</button>
   </form></CityGate></Modal>;
 }
 
