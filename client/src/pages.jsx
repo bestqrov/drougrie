@@ -218,8 +218,26 @@ function CloseForm({ cash, onDone }) {
 
 // ---------- الإعدادات ----------
 export function Settings() {
-  const [tab, setTab] = useState('shop');
-  return <Page title="الإعدادات" sub="معلومات المحل والمستخدمون وسجل العمليات" actions={<div className="seg">{[['shop', 'المحل'], ['users', 'المستخدمون'], ['audit', 'سجل العمليات']].map(([k, t]) => <button key={k} aria-pressed={tab === k} onClick={() => setTab(k)}>{t}</button>)}</div>}>{tab === 'shop' ? <Shop /> : tab === 'users' ? <Users /> : <Audit />}</Page>;
+  const { admin } = useApp(), [tab, setTab] = useState(admin ? 'shop' : 'me');
+  // البائع يرى حسابه فقط
+  const tabs = admin ? [['shop', 'المحل'], ['users', 'المستخدمون'], ['audit', 'سجل العمليات'], ['me', 'حسابي']] : [['me', 'حسابي']];
+  return <Page title="الإعدادات" sub={admin ? 'معلومات المحل والمستخدمون وسجل العمليات' : 'حسابك وكلمة السر'} actions={tabs.length > 1 && <div className="seg">{tabs.map(([k, t]) => <button key={k} aria-pressed={tab === k} onClick={() => setTab(k)}>{t}</button>)}</div>}>{{ shop: <Shop />, users: <Users />, audit: <Audit />, me: <MyAccount /> }[tab]}</Page>;
+}
+// كل مستخدم يغير كلمة سره بنفسه
+function MyAccount() {
+  const { user, admin, branches } = useApp(), empty = { current: '', password: '', again: '' }, [f, set] = useState(empty), [submit, busy] = useSubmit(), same = f.password === f.again;
+  const save = async (e) => { e.preventDefault(); if (same && await submit('/password', { current: f.current, password: f.password }, { ok: 'تم تغيير كلمة السر' })) set(empty); };
+  const inp = (k, auto) => <input type="password" dir="ltr" required minLength={k === 'current' ? 1 : 8} autoComplete={auto} value={f[k]} onChange={(e) => set({ ...f, [k]: e.target.value })} />;
+  return <div className="settings">
+    <Box color="blue" icon="user" title={user.name} sub={admin ? 'مدير — كل المدن' : `بائع — ${branches[user.branch] ?? ''}`}><p className="muted">اسم المستخدم: <b dir="ltr">{user.username}</b></p></Box>
+    <Box as="form" color="violet" icon="lock" title="تغيير كلمة السر" sub="بعد التغيير تُغلق جلساتك في الأجهزة الأخرى" onSubmit={save}>
+      <Field icon="lock" label="كلمة السر الحالية">{inp('current', 'current-password')}</Field>
+      <Field icon="lock" label="كلمة سر جديدة" hint="8 أحرف على الأقل">{inp('password', 'new-password')}</Field>
+      <Field icon="lock" label="أعد كتابة كلمة السر الجديدة">{inp('again', 'new-password')}</Field>
+      {!same && f.again && <p className="neg">كلمتا السر غير متطابقتين</p>}
+      <button className="primary big" disabled={busy || !same}>حفظ كلمة السر</button>
+    </Box>
+  </div>;
 }
 // بطاقة إعدادات بلون وأيقونة خاصين بها
 const Box = ({ color, icon, title, sub, children, as: Tag = 'section', ...p }) => <Tag className={`set-card c-${color}`} {...p}><header><span className="set-ico"><Icon n={icon} /></span><div><h2>{title}</h2>{sub && <p>{sub}</p>}</div></header><div className="set-body">{children}</div></Tag>;

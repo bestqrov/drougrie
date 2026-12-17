@@ -12,13 +12,13 @@ export function NewInvoice({ id }) {
   const customers = (parties.data ?? []).filter((p) => p.active && (!anon || p.branch === one.data.branch)), party = parties.data?.find((p) => p._id === pid);
   const rows = anon ? [{ _id: bl, number: one.data.number, at: one.data.at, year: String(yearOf(one.data.at)), ht: one.data.lines.reduce((s, l) => s + l.net - l.retNet, 0) }] : pid && list.data ? list.data : null;
   const ready = !bl || one.data;
-  return <Page title="فاتورة جديدة" sub="اجمع بونات الزبون في فاتورة واحدة، والضريبة 20% تُحسب وحدها">
+  return <Page title="فاتورة جديدة" sub="اجمع بونات الزبون في فاتورة واحدة، والضريبة 20% تُحسب وحدها" actions={!bl && <a className="btn primary" href="#/sell/invoice"><Icon n="plus" />بيع مع فاتورة مباشرة</a>}>
     {bl && one.error ? <div className="state"><p>{one.error}</p></div> : !ready ? <div className="state">جارٍ التحميل…</div> : <div className="inv">
       <section className="card">
         {(!bl || anon) && <Field icon="user" label="الزبون"><Select value={pid} onChange={setPicked} options={[['', 'اختر الزبون…'], ...customers.map((p) => [p._id, p.name])]} /></Field>}
         {bl && !anon && <p>الزبون: <b>{one.data.party.name}</b></p>}
         {party && !party.ice && <p className="notice">لا يوجد ICE لهذا الزبون. إن كان شركة، <a href={`#/party/${pid}`}>أضفه من حسابه</a> قبل إنشاء الفاتورة.</p>}
-        {!pid && !anon ? <p className="muted">اختر الزبون لتظهر بوناته التي لم تُفوتر بعد.</p> : list.error ? <p className="error">{list.error}</p> : !rows ? <p className="muted">جارٍ التحميل…</p> : !rows.length ? <p className="muted">لا توجد بونات قابلة للفوترة لهذا الزبون.</p>
+        {!pid && !anon ? <p className="muted">اختر الزبون لتظهر بوناته التي لم تُفوتر بعد.</p> : list.error ? <p className="error">{list.error}</p> : !rows ? <p className="muted">جارٍ التحميل…</p> : !rows.length ? <p className="muted">لا توجد بونات قابلة للفوترة لهذا الزبون. إذا كان يشتري الآن، استعمل <a href="#/sell/invoice">بيع مع فاتورة مباشرة</a>.</p>
           : <Pick key={pid + rows.length} rows={rows} only={bl} pid={pid} />}
       </section></div>}
   </Page>;

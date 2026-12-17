@@ -526,3 +526,23 @@ test('مصروف «أخرى»: الشرح إجباري', async () => {
   ok(await admin('POST', '/expenses', { category: 'أخرى', amount: 100, note: 'إصلاح الباب' }));
   ok(await admin('POST', '/expenses', { category: 'الماء', amount: 100 }));
 });
+
+test('بيع مع فاتورة مباشرة: بون وفاتورة في عملية واحدة', async () => {
+  const id = await mk({ price: 10000, qty: 10000, cost: 5000 }), c = await party('customer', { ice: '001' });
+  const line = [{ productId: id, unit: 'حبة', qty: 2000 }];
+  bad(await seller('POST', '/sales', { partyId: c, paid: 20000, lines: line, invoice: true, tvaPaid: 4000 }), 403);
+  bad(await admin('POST', '/sales', { paid: 20000, lines: line, invoice: true }), 400);
+  const qty = (await prod(id)).qty;
+  const r = ok(await admin('POST', '/sales', { partyId: c, paid: 20000, lines: line, invoice: true, tvaPaid: 4000 }));
+  const inv = ok(await admin('GET', `/docs/${r._id}`));
+  assert.deepEqual([inv.type, inv.ht, inv.tva, inv.total, inv.paid, inv.sales.length], ['invoice', 20000, 4000, 24000, 4000, 1]);
+  assert.equal((await prod(id)).qty, qty - 2000);
+  assert.equal(await balance(c), 0);
+  // أداء جزئي: الباقي دين على الزبون، مع الضريبة
+  ok(await admin('POST', '/sales', { partyId: c, paid: 5000, lines: line, invoice: true, tvaPaid: 0 }));
+  assert.equal(await balance(c), 19000);
+  // فشل الفاتورة يلغي البيع كله
+  const before = (await prod(id)).qty;
+  bad(await admin('POST', '/sales', { partyId: c, paid: 20000, lines: line, invoice: true, tvaPaid: 99999 }), 400);
+  assert.equal((await prod(id)).qty, before);
+});

@@ -239,3 +239,4 @@ img.mark{flex:none;object-fit:contain;background:#fff;border-radius:8px}.brand i
 .mail-box{display:grid;gap:10px;margin-top:6px;padding-top:14px;border-top:1px solid var(--line)}.mail-box h3{display:flex;gap:8px;align-items:center;font-size:1rem}.mail-box h3 .ico{width:20px;height:20px;color:var(--c)}
 .steps{display:grid;gap:6px;margin:6px 0;padding-inline-start:22px;list-style:decimal}.steps li{padding-inline-start:4px}
 .drive.setup{padding:14px 18px 18px;gap:12px}
+.inv-check{padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--soft);font-weight:500}

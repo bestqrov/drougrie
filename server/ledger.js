@@ -228,6 +228,14 @@ export async function sale(ctx, input) {
   await moveCash(ctx, doc, t.account, t.paid);
   if (party) await moveParty(ctx, doc, party._id, due);
   await audit(ctx, 'بيع', `${doc.number} — ${dh(t.total)} درهم`);
+  // بيع مع فاتورة مباشرة: الزبون يشتري ويطلب الفاتورة في نفس اللحظة. البون والفاتورة في نفس العملية.
+  if (input.invoice === true) {
+    if (!admin) fail('الفواتير خاصة بالمدير', 403);
+    if (!party) fail('اختر الزبون لإصدار الفاتورة');
+    if (used) fail('لا يمكن إصدار الفاتورة مباشرة مع تسبيق. سجل البيع ثم أنشئ الفاتورة.', 409);
+    const inv = await invoice(ctx, { partyId: String(party._id), sales: [String(doc._id)], paid: input.tvaPaid ?? 0, account: t.account });
+    return { _id: inv._id, number: inv.number, bl: doc.number };
+  }
   return { _id: doc._id, number: doc.number };
 }
 

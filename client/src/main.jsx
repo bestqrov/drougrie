@@ -5,7 +5,7 @@ import '@fontsource/ibm-plex-sans-arabic/500.css';
 import '@fontsource/ibm-plex-sans-arabic/700.css';
 import './style.css';
 import { lang, setLang, tr } from './i18n/lang.js';
-import { App, api, currentBranch, Field, Mark, fullDate, Icon, Modal, Qty, saveBranch, useSubmit } from './lib.jsx';
+import { App, api, currentBranch, Mark, fullDate, Icon, Qty, saveBranch } from './lib.jsx';
 import { Dashboard, SalesHub } from './home.jsx';
 import { canPickFolder, getFolder, isStale, saveBackup } from './backup.js';
 import { Trade } from './trade.jsx';
@@ -21,7 +21,7 @@ const MENU = [
   ['البيع', [['sell', 'sell', 'بيع جديد', 1], ['sales', 'list', 'المبيعات', 1], ['quotes', 'quote', 'الدوفيات', 1], ['orders', 'order', 'الطلبيات', 1], ['invoices', 'id', 'الفواتير'], ['customers', 'people', 'الزبائن', 1]]],
   ['المخزون', [['products', 'box', 'المنتجات', 1], ['purchases', 'buy', 'المشتريات'], ['suppliers', 'truck', 'الموردون'], ['inventory', 'date', 'جرد السنة']]],
   ['المالية', [['finance', 'wallet', 'ملخص المالية'], ['cash', 'cash', 'الصندوق'], ['bank', 'bank', 'البنك'], ['credits', 'debt', 'الكريدي', 1], ['expenses', 'expense', 'المصاريف']]],
-  ['الإدارة', [['settings', 'gear', 'الإعدادات']]],
+  ['الإدارة', [['settings', 'gear', 'الإعدادات', 1]]],
 ];
 const PARENT = { buy: 'purchases', invoice: 'invoices', quote: 'quotes', order: 'orders' };
 const THEMES = [['blue', 'أزرق', '#3b82f6'], ['green', 'أخضر', '#1fd08a'], ['cyan', 'سماوي', '#62d0e2'], ['orange', 'برتقالي', '#ff7a2b'], ['purple', 'بنفسجي', '#5b5286'], ['red', 'أحمر', '#d5524f']];
@@ -41,7 +41,7 @@ function Root() {
   const [me, setMe] = useState(null), [err, setErr] = useState('');
   const [[page, id], setRoute] = useState(route);
   const [note, setNote] = useState(null), [menu, setMenu] = useState(false);
-  const timer = useRef(), [lows, setLows] = useState([]), [bellOpen, setBellOpen] = useState(false), [pw, setPw] = useState(false), [driveSetup, setDriveSetup] = useState(false), low = lows.length, [branch, pickBranch] = useState(currentBranch);
+  const timer = useRef(), [lows, setLows] = useState([]), [bellOpen, setBellOpen] = useState(false), [driveSetup, setDriveSetup] = useState(false), low = lows.length, [branch, pickBranch] = useState(currentBranch);
   const setBranch = useCallback((b) => { saveBranch(b); pickBranch(b); }, []);
   const load = useCallback(() => api('/me').then((m) => { setMe(m); setErr(''); }, (e) => setErr(e.message)), []);
   const toast = useCallback((text, bad) => { clearTimeout(timer.current); setNote({ text, bad }); timer.current = setTimeout(() => setNote(null), bad ? 7000 : 3500); }, []);
@@ -88,10 +88,10 @@ function Root() {
   const logout = async () => { try { await api('/logout', { method: 'POST' }); sessionStorage.removeItem('purchase-draft'); location.hash = ''; load(); } catch (e) { toast(e.message, true); } };
   const Cities = () => (admin ? <div className="cities" role="group" aria-label="المدينة">{[['', 'الكل'], ...Object.entries(me.branches)].map(([k, t]) => <button key={k} aria-pressed={city === k} onClick={() => setBranch(k)}>{t}</button>)}</div> : <span className="here"><Icon n="pin" />{me.branches[city]}</span>);
   return <App.Provider value={ctx}>
-    {pw && <Password onClose={() => setPw(false)} />}{driveSetup && !pw && <DriveSetup onClose={() => setDriveSetup(false)} />}
+    {driveSetup && <DriveSetup onClose={() => setDriveSetup(false)} />}
     <aside className={menu ? 'open' : ''}>
       <div className="brand"><Mark shop={me.shop} /><span>{me.shop.name}</span></div>
-      <div className="who"><div className="avatar"><Icon n="user" /></div><div><b>{me.user.name}</b><small>{admin ? 'مدير' : `بائع — ${me.branches[city]}`}</small></div><button className="icon" aria-label="تغيير كلمة السر" title="تغيير كلمة السر" onClick={() => setPw(true)}><Icon n="lock" /></button><button className="icon" aria-label="تسجيل الخروج" title="تسجيل الخروج" onClick={logout}><Icon n="out" /></button></div>
+      <div className="who"><div className="avatar"><Icon n="user" /></div><div><b>{me.user.name}</b><small>{admin ? 'مدير' : `بائع — ${me.branches[city]}`}</small></div><button className="icon" aria-label="تسجيل الخروج" title="تسجيل الخروج" onClick={logout}><Icon n="out" /></button></div>
       <nav>{sections}</nav><Themes />
     </aside>
     {menu && <div className="shade" onClick={() => setMenu(false)} />}
@@ -100,7 +100,7 @@ function Root() {
         <div className="bell-wrap"><button type="button" className={`bell ${low ? 'ring' : ''}`} aria-expanded={bellOpen} aria-label={low ? `${low} منتجات وصلت إلى حد التنبيه` : 'المخزون'} onClick={() => setBellOpen(!bellOpen)}><Icon n="bell" />{low > 0 && <b className="badge">{low}</b>}</button>
           {bellOpen && <><div className="bell-shade" onClick={() => setBellOpen(false)} /><div className="bell-list" role="dialog" aria-label="منتجات يجب تزويدها"><h3>منتجات يجب تزويدها</h3>{low ? <ul>{lows.slice(0, 50).map((p) => <li key={p._id}><a href="#/products" onClick={() => setBellOpen(false)}><span><b><bdi>{p.name}</bdi></b>{p.ref && <small><bdi dir="ltr">{p.ref}</bdi></small>}</span><span className="neg"><Qty v={p.qty} unit={p.baseUnit} /></span></a></li>)}</ul> : <p className="muted">لا شيء. المخزون كافٍ.</p>}{low > 50 && <p className="muted">و {low - 50} منتجات أخرى</p>}</div></>}</div><span className="hello"><b>{me.user.name}</b><small>{admin ? 'مدير' : 'بائع'}</small></span></header>
       <div className="crumbs"><a href="#/home" aria-label="البداية"><Icon n="house" /></a><span>/</span>{group && <><span>{group}</span><span>/</span></>}<span>{crumb}</span><Cities /></div>
-      <div className="body"><nav className="side-menu" aria-label="القائمة">{sections}<button className="pw" onClick={() => setPw(true)}>تغيير كلمة السر</button><button onClick={logout}>خروج</button></nav>
+      <div className="body"><nav className="side-menu" aria-label="القائمة">{sections}<button onClick={logout}>خروج</button></nav>
       <main>{admin && cur !== 'settings' && isStale(me.shop.lastBackup, 3) && <div className="backup-nag" role="status"><Icon n="bell" /><span>{me.shop.lastBackup ? 'مرت أكثر من 3 أيام على آخر نسخة احتياطية.' : 'لم تُحفظ أي نسخة احتياطية بعد.'}</span><button type="button" className="primary" onClick={backupNow}>حفظ نسخة الآن</button></div>}{view()}</main></div>
     </div>
     <div className="tabs">{tabs.map(([k, i, t]) => Link([k, i, { home: 'الرئيسية', sell: 'بيع' }[k] ?? t]))}<button onClick={() => setMenu(!menu)} aria-expanded={menu}><Icon n="more" /><span>المزيد</span></button></div>
@@ -138,15 +138,3 @@ function Login() {
 const token = /^\/i\/([0-9a-f]{32})$/.exec(location.pathname)?.[1];
 createRoot(document.getElementById('root')).render(token ? <PublicInvoice token={token} /> : <Root />);
 
-// كل مستخدم يغير كلمة سره بنفسه
-function Password({ onClose }) {
-  const [f, set] = useState({ current: '', password: '', again: '' }), [submit, busy] = useSubmit(), same = f.password === f.again;
-  const save = async (e) => { e.preventDefault(); if (same && await submit('/password', { current: f.current, password: f.password }, { ok: 'تم تغيير كلمة السر' })) onClose(); };
-  const inp = (k, auto) => <input type="password" dir="ltr" required minLength={k === 'current' ? 1 : 8} autoComplete={auto} value={f[k]} onChange={(e) => set({ ...f, [k]: e.target.value })} />;
-  return <Modal title="تغيير كلمة السر" onClose={onClose}><form onSubmit={save}>
-    <Field icon="lock" label="كلمة السر الحالية">{inp('current', 'current-password')}</Field>
-    <Field icon="lock" label="كلمة سر جديدة" hint="8 أحرف على الأقل">{inp('password', 'new-password')}</Field>
-    <Field icon="lock" label="أعد كتابة كلمة السر الجديدة">{inp('again', 'new-password')}</Field>
-    {!same && f.again && <p className="neg">كلمتا السر غير متطابقتين</p>}
-    <button className="primary big" disabled={busy || !same}>حفظ</button></form></Modal>;
-}
