@@ -35,6 +35,8 @@ function Themes() {
   return <div className="themes" role="group" aria-label="لون الواجهة">{THEMES.map(([k, t, c]) => <button key={k} aria-label={t} title={t} aria-pressed={cur === k} onClick={() => pick(k)}><i style={{ background: c }} /></button>)}</div>;
 }
 const route = () => location.hash.slice(2).split('/');
+// صفحات تسجيل العمليات: الشريك يعمل فيها في مدينته فقط
+const OPS = ['sell', 'quote', 'order', 'buy', 'invoice'];
 
 const Langs = () => <div className="langs" role="group" aria-label="اللغة">{[['fr', 'FR'], ['ar', 'ع']].map(([k, t]) => <button type="button" key={k} lang={k} aria-pressed={lang === k} onClick={() => lang !== k && setLang(k)}><bdi>{t}</bdi></button>)}</div>;
 
@@ -59,12 +61,16 @@ function Root() {
   // على الحاسوب (Chrome/Edge) بدون مجلد: نعرض شرح Google Drive، ثم كل 7 أيام إذا اختار «لاحقًا»
   useEffect(() => { if (isAdmin && canPickFolder && matchMedia('(pointer:fine)').matches) getFolder().then((d) => { let t = 0; try { t = +localStorage.getItem('driveSetupLater') || 0; } catch { /* */ } if (!d && Date.now() - t > 7 * 864e5) setDriveSetup(true); }); }, [uid]);
   useEffect(() => { if (isAdmin && isStale(lastBackup)) saveBackup({ ask: false }).then((r) => { if (r) { toast('تم حفظ نسخة احتياطية في الحاسوب'); load(); } }, () => {}); }, [uid]);
+  // الشريك: يفتح على مدينته، وصفحات العمل (بيع، شراء…) تُفتح دائمًا على مدينته
+  const home = isAdmin && me?.branches?.[me.user.branch] ? me.user.branch : null;
+  useEffect(() => { if (home && (!branch || OPS.includes(route()[0])) && branch !== home) setBranch(home); }, [uid, page]);
   const backupNow = () => saveBackup().then((r) => { toast(r === 'folder' ? 'تم حفظ نسخة احتياطية في الحاسوب' : 'تم تحميل النسخة'); load(); }, (e) => e.name !== 'AbortError' && toast(e.message, true));
   if (err) return <div className="state"><p>{err}</p><button onClick={load}>إعادة المحاولة</button></div>;
   if (!me) return <div className="state">جارٍ التحميل…</div>;
   const admin = me.user?.role === 'admin';
   const city = admin ? (me.branches[branch] ? branch : '') : me.user?.branch;
-  const ctx = { ...me, admin, toast, reloadMe: load, branch: city, setBranch };
+  const ctx = { ...me, admin, home, toast, reloadMe: load, branch: city, setBranch };
+  const role = (u) => (u.role !== 'admin' ? `بائع — ${me.branches[u.branch] ?? ''}` : me.branches[u.branch] ? `شريك — ${me.branches[u.branch]}` : 'مدير عام');
   const Toast = note && <div className={`toast ${note.bad ? 'bad' : ''}`} role={note.bad ? 'alert' : 'status'} popover="manual" ref={(el) => el && !el.matches(':popover-open') && el.showPopover()}>{note.text}</div>;
   if (!me.user) return <App.Provider value={ctx}><Login />{Toast}</App.Provider>;
   const groups = MENU.map(([g, items]) => [g, items.filter((n) => admin || n[3])]).filter(([, items]) => items.length), nav = groups.flatMap(([, items]) => items);
@@ -86,23 +92,23 @@ function Root() {
   const sections = groups.map(([g, items]) => <section key={g}><h2>{g}</h2>{items.map(([k, , t]) => Link([k, null, t]))}</section>);
   const crumb = { doc: 'تفاصيل العملية', party: 'كشف الحساب', buy: 'فاتورة شراء', invoice: 'فاتورة جديدة', quote: 'دوفي جديد', order: 'طلبية جديدة' }[cur] ?? nav.find((n) => n[0] === cur)[2], group = groups.find(([, items]) => items.some((n) => n[0] === (PARENT[cur] ?? cur)))?.[0];
   const tabs = (admin ? ['home', 'sell', 'sales', 'products'] : ['home', 'sell', 'sales', 'credits']).map((k) => nav.find((n) => n[0] === k));
-  const logout = async () => { try { await api('/logout', { method: 'POST' }); sessionStorage.removeItem('purchase-draft'); location.hash = ''; load(); } catch (e) { toast(e.message, true); } };
+  const logout = async () => { try { await api('/logout', { method: 'POST' }); sessionStorage.removeItem('purchase-draft-v2'); location.hash = ''; load(); } catch (e) { toast(e.message, true); } };
   const Cities = () => (admin ? <div className="cities" role="group" aria-label="المدينة">{[['', 'الكل'], ...Object.entries(me.branches)].map(([k, t]) => <button key={k} aria-pressed={city === k} onClick={() => setBranch(k)}>{t}</button>)}</div> : <span className="here"><Icon n="pin" />{me.branches[city]}</span>);
   return <App.Provider value={ctx}>
     {driveSetup && <DriveSetup onClose={() => setDriveSetup(false)} />}
     <aside className={menu ? 'open' : ''}>
       <div className="brand"><Mark shop={me.shop} /><span>{me.shop.name}</span></div>
-      <div className="who"><div className="avatar"><Icon n="user" /></div><div><b>{me.user.name}</b><small>{admin ? 'مدير' : `بائع — ${me.branches[city]}`}</small></div><button className="icon" aria-label="تسجيل الخروج" title="تسجيل الخروج" onClick={logout}><Icon n="out" /></button></div>
+      <div className="who"><div className="avatar"><Icon n="user" /></div><div><b>{me.user.name}</b><small>{role(me.user)}</small></div><button className="icon" aria-label="تسجيل الخروج" title="تسجيل الخروج" onClick={logout}><Icon n="out" /></button></div>
       <nav>{sections}</nav><Themes />
     </aside>
     {menu && <div className="shade" onClick={() => setMenu(false)} />}
     <div className="shell">
       <header className="topbar"><a className="logo" href="#/home"><Mark shop={me.shop} /><b>{me.shop.name}</b></a><span className="today">{fullDate()}</span><Cities /><Themes /><Langs />
         <div className="bell-wrap"><button type="button" className={`bell ${low ? 'ring' : ''}`} aria-expanded={bellOpen} aria-label={low ? `${low} منتجات وصلت إلى حد التنبيه` : 'المخزون'} onClick={() => setBellOpen(!bellOpen)}><Icon n="bell" />{low > 0 && <b className="badge">{low}</b>}</button>
-          {bellOpen && <><div className="bell-shade" onClick={() => setBellOpen(false)} /><div className="bell-list" role="dialog" aria-label="منتجات يجب تزويدها"><h3>منتجات يجب تزويدها</h3>{low ? <ul>{lows.slice(0, 50).map((p) => <li key={p._id}><a href="#/products" onClick={() => setBellOpen(false)}><span><b><bdi>{p.name}</bdi></b>{p.ref && <small><bdi dir="ltr">{p.ref}</bdi></small>}</span><span className="neg"><Qty v={p.qty} unit={p.baseUnit} /></span></a></li>)}</ul> : <p className="muted">لا شيء. المخزون كافٍ.</p>}{low > 50 && <p className="muted">و {low - 50} منتجات أخرى</p>}</div></>}</div><span className="hello"><b>{me.user.name}</b><small>{admin ? 'مدير' : 'بائع'}</small></span></header>
+          {bellOpen && <><div className="bell-shade" onClick={() => setBellOpen(false)} /><div className="bell-list" role="dialog" aria-label="منتجات يجب تزويدها"><h3>منتجات يجب تزويدها</h3>{low ? <ul>{lows.slice(0, 50).map((p) => <li key={p._id}><a href="#/products" onClick={() => setBellOpen(false)}><span><b><bdi>{p.name}</bdi></b>{p.ref && <small><bdi dir="ltr">{p.ref}</bdi></small>}</span><span className="neg"><Qty v={p.qty} unit={p.baseUnit} /></span></a></li>)}</ul> : <p className="muted">لا شيء. المخزون كافٍ.</p>}{low > 50 && <p className="muted">و {low - 50} منتجات أخرى</p>}</div></>}</div><span className="hello"><b>{me.user.name}</b><small>{role(me.user)}</small></span></header>
       <div className="crumbs"><a href="#/home" aria-label="البداية"><Icon n="house" /></a><span>/</span>{group && <><span>{group}</span><span>/</span></>}<span>{crumb}</span><Cities /></div>
       <div className="body"><nav className="side-menu" aria-label="القائمة">{sections}<button onClick={logout}>خروج</button></nav>
-      <main><TransitBanner page={`${cur}${id ?? ''}`} />{admin && cur !== 'settings' && isStale(me.shop.lastBackup, 3) && <div className="backup-nag" role="status"><Icon n="bell" /><span>{me.shop.lastBackup ? 'مرت أكثر من 3 أيام على آخر نسخة احتياطية.' : 'لم تُحفظ أي نسخة احتياطية بعد.'}</span><button type="button" className="primary" onClick={backupNow}>حفظ نسخة الآن</button></div>}{view()}</main></div>
+      <main>{home && city !== home && <div className="readonly" role="status"><Icon n="eye" /><span>{city ? `أنت تطلع على ${me.branches[city]}` : 'أنت تطلع على كل المدن'}: للاطلاع فقط. العمليات تُسجل في {me.branches[home]}.</span><button type="button" onClick={() => setBranch(home)}>الرجوع إلى {me.branches[home]}</button></div>}<TransitBanner page={`${cur}${id ?? ''}`} />{admin && cur !== 'settings' && isStale(me.shop.lastBackup, 3) && <div className="backup-nag" role="status"><Icon n="bell" /><span>{me.shop.lastBackup ? 'مرت أكثر من 3 أيام على آخر نسخة احتياطية.' : 'لم تُحفظ أي نسخة احتياطية بعد.'}</span><button type="button" className="primary" onClick={backupNow}>حفظ نسخة الآن</button></div>}{view()}</main></div>
     </div>
     <div className="tabs">{tabs.map(([k, i, t]) => Link([k, i, { home: 'الرئيسية', sell: 'بيع' }[k] ?? t]))}<button onClick={() => setMenu(!menu)} aria-expanded={menu}><Icon n="more" /><span>المزيد</span></button></div>
     {Toast}

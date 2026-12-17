@@ -54,7 +54,8 @@ export async function transact(user, key, fn) {
   const reqId = key ? `${user._id}:${key}` : null;
   try {
     return await session.withTransaction(async () => {
-      const ctx = { session, user: { _id: user._id, name: user.name }, role: user.role, branch: user.branch, at: new Date() };
+      // home: مدينة الشريك. المدير بدون مدينة (مدير عام) يكتب في كل المدن.
+      const ctx = { session, user: { _id: user._id, name: user.name }, role: user.role, branch: user.branch, home: user.role === 'admin' ? user.home ?? null : null, at: new Date() };
       if (reqId) await col('requests').insertOne({ _id: reqId, at: ctx.at }, { session });
       const result = await fn(ctx);
       if (reqId) await col('requests').updateOne({ _id: reqId }, { $set: { result } }, { session });

@@ -11,11 +11,16 @@ import { AppError, fail, int, str, oid, oneOf, TZ, stockOf, canInvoice, yearOf, 
 const body = (req) => (req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {});
 const pick = (o, keys) => Object.fromEntries(keys.map((k) => [k, o[k]]));
 const isAdmin = (req) => req.user.role === 'admin';
+// الشريك: مدير مرتبط بمدينة. يقرأ كل المدن، ويكتب في مدينته فقط.
+const homeOf = (req) => (isAdmin(req) && BRANCH_IDS.includes(req.user.branch) ? req.user.branch : null);
 const SALE_TYPES = ['sale', 'sale_return', 'payment_in', 'quote', 'order'];
 
 // التكلفة والربح لا تصل أبدًا إلى متصفح البائع
 // البائع يرى مخزون مدينته فقط؛ المدير يرى المدينة المختارة أو المجموع، مع كمية كل مدينة.
-const viewProduct = (req, { stock, ...p }) => {
+const viewProduct = (req, { stock, branchPrices, ...p }) => {
+  // الثمن المعروض هو ثمن المدينة المختارة؛ المدير يرى أيضًا ثمن كل مدينة
+  Object.assign(p, L.cityPrices({ ...p, branchPrices }, req.branch));
+  if (isAdmin(req)) p.prices = Object.fromEntries(BRANCH_IDS.map((b) => [b, L.cityPrices({ ...p, branchPrices }, b).price]));
   const at = (b) => stockOf({ stock }, b), ids = req.branch ? [req.branch] : BRANCH_IDS, sum = (k) => ids.reduce((s, b) => s + at(b)[k], 0);
   Object.assign(p, { qty: sum('qty'), low: ids.some((b) => at(b).qty <= p.minStock) });
   if (isAdmin(req)) Object.assign(p, { value: sum('value'), byBranch: Object.fromEntries(BRANCH_IDS.map((b) => [b, at(b).qty])) });
@@ -138,7 +143,7 @@ export function createApp() {
     await A.startSession(res, req.user._id);
     res.json({ ok: true });
   });
-  const op = (fn) => async (req, res) => res.json(await transact({ ...req.user, branch: req.branch }, req.get('Idempotency-Key')?.slice(0, 80), (ctx) => { const b = body(req); if (b.pay && typeof b.pay === 'object') ctx.pay = b.pay; return fn(ctx, b, req); }));
+  const op = (fn) => async (req, res) => res.json(await transact({ ...req.user, branch: req.branch, home: homeOf(req) }, req.get('Idempotency-Key')?.slice(0, 80), (ctx) => { const b = body(req); if (b.pay && typeof b.pay === 'object') ctx.pay = b.pay; return fn(ctx, b, req); }));
   const admin = A.needAdmin;
 
   // ---- العمليات ----
@@ -223,8 +228,18 @@ export function createApp() {
     if (!old) fail('المنتج غير موجود', 404);
     const p = readProduct(b);
     if (p.baseUnit !== old.baseUnit && (await col('stockMoves').findOne({ productId: _id }, o))) fail('لا يمكن تغيير الوحدة الأساسية لمنتج له حركات', 409);
+    // الشريك (أو المدير في مدينة مختارة) يغير ثمن مدينته فقط؛ الاسم والوحدات مشتركة
+    const city = c.home ?? q.branch, shown = { ...p }, was = pick(old, Object.keys(p));
+    if (city) {
+      Object.assign(was, { price: L.cityPrices(old, city).price, city: BRANCHES[city] });
+      shown.city = BRANCHES[city];
+      const own = { price: p.price, units: Object.fromEntries(p.units.map((u) => [u.name, u.price])) };
+      p.price = old.price;
+      p.units = p.units.map((u) => ({ ...u, price: old.units.find((x) => x.name === u.name)?.price ?? u.price }));
+      p[`branchPrices.${city}`] = own;
+    }
     await col('products').updateOne({ _id }, { $set: p }, o);
-    await L.audit(c, 'تعديل منتج', p.name, pick(old, Object.keys(p)), p);
+    await L.audit(c, 'تعديل منتج', p.name, was, shown);
     return { _id };
   }));
   api.delete('/products/:id', admin, op(async (c, _b, q) => {
@@ -261,6 +276,7 @@ export function createApp() {
     const _id = oid(q.params.id), o = { session: c.session };
     const old = await col('parties').findOne({ _id }, o);
     if (!old) fail('الحساب غير موجود', 404);
+    if (old.kind === 'customer') L.own(c, old.branch);
     const p = partyFields(b);
     await col('parties').updateOne({ _id }, { $set: p }, o);
     await L.audit(c, 'تعديل حساب', p.name, pick(old, Object.keys(p)), p);
@@ -325,10 +341,14 @@ export function createApp() {
     await L.audit(c, 'تعديل الإعدادات', s.name, old, s);
     return { ok: true };
   }));
-  const branchFor = (b, role) => (role === 'seller' ? oneOf(b.branch, BRANCH_IDS, 'مدينة البائع') : null);
+  // البائع في مدينة. المدير: شريك مرتبط بمدينة، أو مدير عام بدون مدينة.
+  const branchFor = (b, role) => (role === 'seller' ? oneOf(b.branch, BRANCH_IDS, 'مدينة البائع') : b.branch ? oneOf(b.branch, BRANCH_IDS, 'مدينة الشريك') : null);
+  // الشريك يدير مستخدمي مدينته فقط، ولا ينشئ مديرًا عامًا
+  const canManage = (req, branch) => { const h = homeOf(req); if (h && branch !== h) fail('يمكنك إدارة مستخدمي مدينتك فقط', 403); };
   api.get('/users', admin, async (_q, res) => res.json(await col('users').find({}, { projection: { pass: 0 } }).toArray()));
   api.post('/users', admin, async (req, res) => {
     const b = body(req), role = oneOf(b.role, ['admin', 'seller'], 'الصلاحية'), u = { ...(await newUser(b, role)), branch: branchFor(b, role) };
+    canManage(req, u.branch);
     await transact(req.user, null, async (c) => { await col('users').insertOne(u, { session: c.session }); await L.audit(c, 'إضافة مستخدم', `${u.name} (${u.role === 'admin' ? 'مدير' : 'بائع'})`); });
     res.json({ _id: u._id });
   });
@@ -336,7 +356,10 @@ export function createApp() {
     const b = body(req), _id = oid(req.params.id);
     const set = { name: str(b.name, 'الاسم', { required: true, max: 80 }), role: oneOf(b.role, ['admin', 'seller'], 'الصلاحية'), active: b.active !== false };
     set.branch = branchFor(b, set.role);
-    if (_id.equals(req.user._id) && (set.role !== 'admin' || !set.active)) fail('لا يمكنك تعطيل حسابك أو إزالة صلاحيتك بنفسك', 409);
+    canManage(req, set.branch);
+    const before = await col('users').findOne({ _id }, { projection: { branch: 1 } });
+    if (before) canManage(req, before.branch);
+    if (_id.equals(req.user._id) && (set.role !== 'admin' || !set.active || (set.branch ?? null) !== (req.user.branch ?? null))) fail('لا يمكنك تعطيل حسابك أو إزالة صلاحيتك بنفسك', 409);
     const pass = b.password ? await A.hashPassword(b.password) : null;
     await transact(req.user, null, async (c) => {
       const old = await col('users').findOneAndUpdate({ _id }, { $set: pass ? { ...set, pass } : set }, { session: c.session, projection: { pass: 0 } });

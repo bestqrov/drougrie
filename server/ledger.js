@@ -1,7 +1,7 @@
 // قلب النظام: كل الأرصدة (مخزون، ديون، صندوق) لا تتغير إلا عبر حركات مسجلة هنا.
 import { randomBytes } from 'node:crypto';
 import { col } from './db.js';
-import { fail, int, str, oid, oneOf, mulDiv, netTotals, yearOf, stockOf, canInvoice, TVA, BRANCHES, BRANCH_IDS } from './util.js';
+import { fail, int, str, oid, oneOf, mulDiv, netTotals, yearOf, stockOf, canInvoice, TVA, BRANCHES, BRANCH_IDS, BRANCH_CODE } from './util.js';
 
 export const WHOLE_UNITS = ['حبة', 'صندوق', 'كيس', 'علبة', 'لفة'];
 export const UNITS = [...WHOLE_UNITS, 'متر', 'كيلو', 'لتر'];
@@ -14,19 +14,28 @@ export async function audit(ctx, action, label, before = null, after = null) {
   await col('audit').insertOne({ at: ctx.at, user: ctx.user, action, label, before, after }, { session: ctx.session });
 }
 
-// البائع مقيد دائمًا بمدينته مهما أرسل المتصفح؛ المدير يختار المدينة.
+// البائع مقيد دائمًا بمدينته مهما أرسل المتصفح. الشريك يكتب في مدينته فقط، ويقرأ الأخرى.
+// المدير العام (بدون مدينة) يختار المدينة.
 export function branchOf(ctx, input = {}) {
-  const b = ctx.role === 'admin' ? input.branch ?? ctx.branch : ctx.branch;
+  const b = ctx.role !== 'admin' ? ctx.branch : ctx.home ? input.branch ?? ctx.home : input.branch ?? ctx.branch;
   if (!BRANCH_IDS.includes(b)) fail('اختر المدينة أولًا');
+  own(ctx, b);
   return b;
 }
+export function own(ctx, branch) {
+  if (ctx.home && branch !== ctx.home) fail(`${BRANCHES[branch] ?? 'هذه المدينة'} تابعة للشريك الآخر: يمكنك الاطلاع فقط`, 403);
+}
+// المدن التي يمكن للمستعمل أن يعمل فيها (للبحث عن وثيقة)
+const writable = (ctx) => (ctx.role === 'admin' && !ctx.home ? { $in: BRANCH_IDS } : branchOf(ctx));
 
 async function createDoc(ctx, type, data) {
-  const year = yearOf(ctx.at);
-  const { seq } = await col('counters').findOneAndUpdate({ _id: `${type}-${year}` }, { $inc: { seq: 1 } }, { upsert: true, returnDocument: 'after', session: ctx.session });
+  // كل وثيقة تُكتب في مدينة: هنا الحارس الأخير لاستقلالية كل شريك
+  if (data.branch) own(ctx, data.branch);
+  const year = yearOf(ctx.at), code = BRANCH_CODE[data.branch];
+  const { seq } = await col('counters').findOneAndUpdate({ _id: code ? `${type}-${data.branch}-${year}` : `${type}-${year}` }, { $inc: { seq: 1 } }, { upsert: true, returnDocument: 'after', session: ctx.session });
   // r: أثر العملية على النتيجة المالية (مستقل عن حركة النقود)
   const { r, ...rest } = data;
-  const doc = { type, number: `${PREFIX[type]}-${year}-${String(seq).padStart(5, '0')}`, status: 'confirmed', at: ctx.at, user: ctx.user, ...rest, r: { sales: 0, cost: 0, expense: 0, other: 0, ...r } };
+  const doc = { type, number: `${PREFIX[type]}-${code ? `${code}-` : ''}${year}-${String(seq).padStart(5, '0')}`, status: 'confirmed', at: ctx.at, user: ctx.user, ...rest, r: { sales: 0, cost: 0, expense: 0, other: 0, ...r } };
   const pay = rest.account === 'bank' && rest.paid > 0 && ctx.pay && !ctx.payUsed ? readPay(ctx.pay) : null;
   if (pay) { ctx.payUsed = true; doc.pay = pay.info; }
   doc._id = (await col('docs').insertOne(doc, { session: ctx.session })).insertedId;
@@ -87,14 +96,21 @@ function checkQty(qty, unit) {
   int(qty, 'الكمية', 1, 1e9);
   if (WHOLE_UNITS.includes(unit) && qty % 1000) fail(`الكمية بوحدة "${unit}" يجب أن تكون عددًا صحيحًا`);
 }
-async function readLines(ctx, input, priceOf) {
+// ثمن البيع في مدينة: ثمن المدينة إن وُجد، وإلا الثمن العام
+export function cityPrices(p, branch) {
+  const c = branch && p.branchPrices?.[branch];
+  if (!c) return { price: p.price, units: p.units };
+  return { price: c.price ?? p.price, units: p.units.map((u) => ({ ...u, price: c.units?.[u.name] ?? u.price })) };
+}
+async function readLines(ctx, input, priceOf, branch) {
   if (!Array.isArray(input) || !input.length || input.length > 200) fail('أضف منتجًا واحدًا على الأقل');
   const lines = [];
   for (const l of input) {
     const p = await col('products').findOne({ _id: oid(l?.productId) }, { session: ctx.session });
     if (!p) fail('المنتج غير موجود', 404);
     if (!p.active) fail(`المنتج معطل: ${p.name}`, 409);
-    const u = l.unit === p.baseUnit ? { name: p.baseUnit, factor: 1000, price: p.price } : p.units.find((x) => x.name === l.unit);
+    const cp = cityPrices(p, branch);
+    const u = l.unit === p.baseUnit ? { name: p.baseUnit, factor: 1000, price: cp.price } : cp.units.find((x) => x.name === l.unit);
     if (!u) fail(`وحدة غير معروفة للمنتج ${p.name}`);
     checkQty(l.qty, u.name);
     const price = priceOf(l, u, p);
@@ -158,7 +174,7 @@ async function payAdvance(ctx, order, amount, account) {
   return doc;
 }
 export async function advance(ctx, id, input) {
-  const order = await openSource(ctx, id, ctx.role === 'admin' ? { $in: BRANCH_IDS } : branchOf(ctx), ['order']);
+  const order = await openSource(ctx, id, writable(ctx), ['order']);
   const doc = await payAdvance(ctx, order, int(input.amount, 'المبلغ', 1), input.account);
   return { _id: doc._id, number: doc.number };
 }
@@ -179,7 +195,7 @@ async function checkDiscount(ctx, t, src) {
 export async function promise(ctx, input) {
   const type = oneOf(input.type, ['quote', 'order'], 'النوع'), branch = branchOf(ctx, input);
   const src = input.from ? await openSource(ctx, input.from, branch, type === 'order' ? ['quote'] : []) : null;
-  const lines = await readLines(ctx, input.lines, pricing(ctx.role === 'admin', src));
+  const lines = await readLines(ctx, input.lines, pricing(ctx.role === 'admin', src), branch);
   const { subtotal, discount, total, note } = totals(lines, { ...input, paid: 0 });
   await checkDiscount(ctx, { subtotal, discount }, src);
   const party = input.partyId ? await getParty(ctx, input.partyId, 'customer', branch) : null;
@@ -204,7 +220,7 @@ export const WAIT_REASONS = [
   'في انتظار التوصيل', 'الزبون طلب تأجيل التسليم', 'الزبون لم يأت لأخذها', 'لم نتمكن من الاتصال بالزبون', 'أخرى',
 ];
 export async function setWait(ctx, id, input) {
-  const o = await openSource(ctx, id, ctx.role === 'admin' ? { $in: BRANCH_IDS } : branchOf(ctx), ['order']);
+  const o = await openSource(ctx, id, writable(ctx), ['order']);
   const reason = oneOf(input.reason, WAIT_REASONS, 'سبب الانتظار');
   const note = str(input.note, 'الشرح', { max: 300, required: reason === 'أخرى' });
   const wait = { reason, note, user: ctx.user, at: ctx.at };
@@ -224,7 +240,7 @@ async function cancelPromise(ctx, o, reason) {
 export async function sale(ctx, input) {
   const admin = ctx.role === 'admin', branch = branchOf(ctx, input);
   const src = input.from ? await openSource(ctx, input.from, branch, ['quote', 'order']) : null;
-  const lines = await readLines(ctx, input.lines, pricing(admin, src));
+  const lines = await readLines(ctx, input.lines, pricing(admin, src), branch);
   const t = totals(lines, input);
   await checkDiscount(ctx, t, src);
   const used = int(input.advance ?? 0, 'التسبيق', 0, (src?.advance ?? 0) - (src?.advanceUsed ?? 0));
@@ -257,8 +273,9 @@ export async function sale(ctx, input) {
 export async function purchase(ctx, input) {
   const branch = branchOf(ctx, input), party = await getParty(ctx, input.partyId, 'supplier');
   const lines = await readLines(ctx, input.lines, (l) => int(l.price, 'ثمن الشراء'));
-  // كل سطر يدخل إلى مدينته؛ branch الفاتورة هي المدينة التي خرج منها المال
-  lines.forEach((l, i) => { l.branch = oneOf(input.lines[i].branch ?? branch, BRANCH_IDS, 'المدينة'); });
+  // فاتورة الشراء مرتبطة بمدينة واحدة: كل السلعة تدخل إلى مخزونها، والمال يخرج من صندوقها
+  if (input.lines.some((l) => l?.branch !== undefined && l.branch !== branch)) fail('فاتورة الشراء خاصة بمدينة واحدة. سجل فاتورة لكل مدينة، أو انقل السلعة بعد ذلك.');
+  lines.forEach((l) => { l.branch = branch; });
   const supplierDate = str(input.supplierDate, 'تاريخ الفاتورة', { max: 10 });
   if (supplierDate && (!/^\d{4}-\d{2}-\d{2}$/.test(supplierDate) || isNaN(new Date(supplierDate)))) fail('تاريخ الفاتورة غير صحيح');
   const t = totals(lines, input);
@@ -275,6 +292,7 @@ export async function purchase(ctx, input) {
 export async function returnDoc(ctx, id, input) {
   const orig = await col('docs').findOne({ _id: oid(id) }, { session: ctx.session });
   if (!orig || !['sale', 'purchase'].includes(orig.type)) fail('الفاتورة غير موجودة', 404);
+  own(ctx, orig.branch);
   if (orig.status !== 'confirmed') fail('الفاتورة ملغاة', 409);
   if (orig.invoice) fail(`هذا البون داخل الفاتورة ${orig.invoice.number}. ألغِ الفاتورة أولًا.`, 409);
   if (!Array.isArray(input.lines) || input.lines.length > orig.lines.length || input.lines.some((x) => !x || typeof x !== 'object')) fail('حدد الكميات المرتجعة');
@@ -320,6 +338,7 @@ export async function cancelDoc(ctx, id, input) {
   const o = await col('docs').findOne({ _id: oid(id) }, { session: ctx.session });
   if (!o) fail('العملية غير موجودة', 404);
   const promised = ['quote', 'order'].includes(o.type);
+  own(ctx, o.branch);
   if (ctx.role !== 'admin' && (!promised || o.branch !== ctx.branch)) fail('هذه العملية خاصة بالمدير', 403);
   if (!promised && !['sale', 'purchase', 'payment_in', 'payment_out', 'expense', 'invoice', 'stock_transfer'].includes(o.type)) fail('هذا النوع من العمليات لا يمكن إلغاؤه');
   if (o.status !== 'confirmed') fail('العملية ملغاة من قبل', 409);
@@ -357,7 +376,7 @@ export function invoiceLines(d) {
 }
 // الفاتورة تجمع بونات زبون واحد من سنة واحدة وتزيد الضريبة. السلعة والبيع مسجلان من قبل في البونات، فالضريبة وحدها تُضاف هنا.
 export async function invoice(ctx, input) {
-  const party = await getParty(ctx, input.partyId, 'customer', ctx.branch);
+  const party = await getParty(ctx, input.partyId, 'customer', ctx.home ?? ctx.branch);
   const ids = Array.isArray(input.sales) ? [...new Set(input.sales.map(String))] : [];
   if (!ids.length || ids.length > 100) fail('اختر بونًا واحدًا على الأقل (100 كحد أقصى)');
   const sales = await col('docs').find({ _id: { $in: ids.map((i) => oid(i)) }, type: 'sale' }, { session: ctx.session }).sort({ at: 1, _id: 1 }).toArray();
@@ -389,7 +408,7 @@ export async function payment(ctx, input) {
   const kind = oneOf(input.kind, ['customer', 'supplier'], 'النوع');
   if (kind === 'supplier' && ctx.role !== 'admin') fail('ليست لديك صلاحية', 403);
   // دين الزبون يُحصَّل في صندوق مدينته؛ دين المورد مشترك ويُؤدى من صندوق المدينة المختارة
-  const party = await getParty(ctx, input.partyId, kind, kind === 'customer' && ctx.role !== 'admin' ? branchOf(ctx) : null);
+  const party = await getParty(ctx, input.partyId, kind, kind === 'customer' && (ctx.role !== 'admin' || ctx.home) ? branchOf(ctx) : null);
   const branch = kind === 'customer' ? party.branch : branchOf(ctx, input);
   const amount = int(input.amount, 'المبلغ', 1);
   if (amount > party.balance) fail(`المبلغ أكبر من الدين المتبقي (${dh(Math.max(0, party.balance))} درهم)`);
@@ -501,7 +520,7 @@ async function openTransfer(ctx, id) {
 // الاستلام: المدير أو بائع المدينة المستقبلة
 export async function receiveTransfer(ctx, id, input) {
   const d = await openTransfer(ctx, id);
-  if (ctx.role !== 'admin' && ctx.branch !== d.toBranch) fail('الاستلام خاص بالمدينة المستقبلة', 403);
+  if ((ctx.role !== 'admin' || ctx.home) && (ctx.home ?? ctx.branch) !== d.toBranch) fail('الاستلام خاص بالمدينة المستقبلة', 403);
   const got = Array.isArray(input.lines) ? input.lines : [];
   if (got.length !== d.lines.length) fail('أدخل الكمية المستلمة لكل منتج');
   const moves = [], short = [];

@@ -45,6 +45,8 @@ export function netTotals(totals, discount) {
 // المدن: لكل مدينة مخزونها وصندوقها وزبائنها. المنتجات والأثمنة والموردون مشتركون.
 export const BRANCHES = { marrakech: 'مراكش', agadir: 'أكادير' };
 export const BRANCH_IDS = Object.keys(BRANCHES);
+// رمز المدينة في أرقام الوثائق: كل مدينة لها ترقيمها
+export const BRANCH_CODE = { marrakech: 'MRK', agadir: 'AGA' };
 export const stockOf = (p, branch) => p.stock?.[branch] ?? { qty: 0, value: 0 };
 export const TZ = 'Africa/Casablanca';
 export const yearOf = (d) => new Intl.DateTimeFormat('en', { timeZone: TZ, year: 'numeric' }).format(d);

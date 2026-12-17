@@ -222,28 +222,30 @@ test('المدن: مخزون وصندوق وزبائن كل مدينة مستق�
   assert.equal(ok(await aga('GET', '/cash')).cash, 500);
 });
 
-test('فاتورة شراء واحدة توزع السلعة على مدينتين', async () => {
+test('فاتورة الشراء مرتبطة بمدينة واحدة: السلعة تدخل لمخزونها والمال يخرج من صندوقها', async () => {
   const aga = client('agadir'), all = client('');
   for (const c of [aga, all]) ok(await c('POST', '/login', { username: 'boss', password: 'password1' }));
+  ok(await aga('POST', '/cash/move', { type: 'cash_in', amount: 100000, account: 'cash' }));
   const s = await party('supplier'), id = await mk(), debt = () => balance(s);
   const at = async (c) => { const p = ok(await c('GET', '/products')).find((x) => x._id === id); return [p.qty, p.value]; };
   const cash = async (c) => ok(await c('GET', '/cash')).cash, m0 = await cash(admin), a0 = await cash(aga);
-  const line = (branch, qty) => ({ productId: id, unit: 'حبة', qty, price: 1000, branch });
-  bad(await all('POST', '/purchases', { partyId: s, paid: 0, branch: 'marrakech', lines: [line('casa', 1000)] }), 400);
-  bad(await all('POST', '/purchases', { partyId: s, paid: 0, branch: 'marrakech', supplierDate: '2026-99-99', lines: [line('agadir', 1000)] }), 400);
-  bad(await seller('POST', '/purchases', { partyId: s, paid: 0, lines: [line('marrakech', 1000)] }), 403);
-  const d = ok(await all('POST', '/purchases', { partyId: s, paid: 30000, discount: 10000, branch: 'marrakech', supplierDate: '2026-12-01', lines: [line('marrakech', 60000), line('agadir', 40000)] }));
-  assert.deepEqual([await at(admin), await at(aga)], [[60000, 54000], [40000, 36000]]); // 100×10 ناقص 100 درهم موزعة
-  assert.deepEqual([await cash(admin), await cash(aga), await debt()], [m0 - 30000, a0, 60000]); // المال من مراكش فقط
-  for (const c of [admin, aga]) assert.ok(ok(await c('GET', '/docs?types=purchase')).rows.some((x) => x._id === d._id));
-  const r = ok(await all('POST', `/docs/${d._id}/return`, { paid: 0, lines: [{ index: 1, qty: 10000 }] })); // الإرجاع من أكادير
-  assert.deepEqual([await at(admin), await at(aga), await debt()], [[60000, 54000], [30000, 27000], 51000]);
-  assert.equal(ok(await all('GET', `/docs/${r._id}`)).lines[0].branch, 'agadir');
-  const d2 = ok(await all('POST', '/purchases', { partyId: s, paid: 0, branch: 'agadir', lines: [line('marrakech', 1000), line('agadir', 2000)] }));
+  const line = (qty, branch) => ({ productId: id, unit: 'حبة', qty, price: 1000, ...(branch && { branch }) });
+  bad(await all('POST', '/purchases', { partyId: s, paid: 0, lines: [line(1000)] }), 400); // «الكل» لا تكفي: اختر المدينة
+  bad(await all('POST', '/purchases', { partyId: s, paid: 0, branch: 'marrakech', supplierDate: '2026-99-99', lines: [line(1000)] }), 400);
+  bad(await seller('POST', '/purchases', { partyId: s, paid: 0, branch: 'marrakech', lines: [line(1000)] }), 403);
+  bad(await all('POST', '/purchases', { partyId: s, paid: 0, branch: 'marrakech', lines: [line(1000), line(2000, 'agadir')] }), 400); // لا توزيع على مدينتين
+  const d = ok(await all('POST', '/purchases', { partyId: s, paid: 30000, discount: 10000, branch: 'agadir', supplierDate: '2026-12-01', lines: [line(100000)] }));
+  assert.deepEqual([await at(admin), await at(aga)], [[0, 0], [100000, 90000]]); // كلها في أكادير
+  assert.deepEqual([await cash(admin), await cash(aga), await debt()], [m0, a0 - 30000, 60000]); // المال من أكادير
+  assert.ok(ok(await aga('GET', '/docs?types=purchase')).rows.some((x) => x._id === d._id));
+  assert.ok(!ok(await admin('GET', '/docs?types=purchase')).rows.some((x) => x._id === d._id)); // لا تظهر في مراكش
+  ok(await all('POST', `/docs/${d._id}/return`, { paid: 0, lines: [{ index: 0, qty: 10000 }] }));
+  assert.deepEqual([await at(aga), await debt()], [[90000, 81000], 51000]);
+  const d2 = ok(await all('POST', '/purchases', { partyId: s, paid: 0, branch: 'marrakech', lines: [line(2000)] }));
+  assert.deepEqual((await at(admin))[0], 2000);
   ok(await all('POST', `/docs/${d2._id}/cancel`, { reason: 'خطأ' }));
-  assert.deepEqual([(await at(admin))[0], (await at(aga))[0], await debt()], [60000, 30000, 51000]);
+  assert.deepEqual([(await at(admin))[0], (await at(aga))[0], await debt()], [0, 90000, 51000]);
 });
-
 test('المالية: حركات الصندوق والبنك منفصلة', async () => {
   const c0 = ok(await admin('GET', '/cash?account=cash')), b0 = ok(await admin('GET', '/cash?account=bank'));
   ok(await admin('POST', '/cash/move', { type: 'transfer', amount: 1500, account: 'cash' }));
@@ -285,7 +287,7 @@ test('المرجع: فريد، يظهر في البون، والاستيراد �
   bad(await admin('POST', '/products', { name: 'x', baseUnit: 'حبة', units: [], price: 1, ref: 'SIL NR' }), 409);
   await mk(); await mk(); // بدون مرجع: لا تعارض
   const d = ok(await admin('GET', `/docs/${ok(await admin('POST', '/sales', { paid: 2000, lines: [{ productId: id, unit: 'حبة', qty: 1000 }] }))._id}`));
-  assert.match(d.number, /^BL-\d{4}-\d{5}$/); assert.equal(d.lines[0].ref, 'SIL NR');
+  assert.match(d.number, /^BL-MRK-\d{4}-\d{5}$/); assert.equal(d.lines[0].ref, 'SIL NR');
   assert.deepEqual(await importCatalogue(), { added: 38, skipped: 1 });
   assert.deepEqual(await importCatalogue(), { added: 0, skipped: 39 });
   assert.equal(ok(await admin('GET', '/products')).find((p) => p.ref === 'R-L-M').price, 105);
@@ -311,7 +313,7 @@ test('الفاتورة: تجمع البونات وتزيد الضريبة، وا
   assert.equal(ok(await admin('GET', `/invoiceable/${c}`)).length, 2);
   const f = ok(await admin('POST', '/invoices', { partyId: c, sales: [a, b], paid: 0 }))._id, d = ok(await admin('GET', `/docs/${f}`));
   assert.deepEqual([d.subtotal, d.discount, d.ht, d.tva, d.total, d.lines.length], [18000, 1001, 16999, 3400, 20399, 2]);
-  assert.match(d.number, /^FAC-\d{4}-00001$/);
+  assert.match(d.number, /^FAC-MRK-\d{4}-00001$/);
   assert.equal(await balance(c), debt + 3400);
   const now = await report();
   assert.deepEqual([now.totals.sales, now.cash, now.totals.tva, (await prod(id)).qty], [before.totals.sales, before.cash, 3400, stock]); // لا بيع مضاعف
@@ -597,4 +599,40 @@ test('النقل بين المدن: معلومات النقل، في الطري�
   ok(await admin('POST', `/docs/${t2._id}/cancel`, { reason: 'تأجيل' }));
   assert.equal((await prod(id)).byBranch.marrakech, 5000);
   bad(await admin('POST', `/docs/${t._id}/cancel`, { reason: 'x' }), 409);
+});
+
+test('الشركاء: كل شريك يكتب في مدينته، ويقرأ الأخرى. ترقيم وأثمنة لكل مدينة', async () => {
+  ok(await admin('POST', '/users', { name: 'شريك أكادير', username: 'p-aga', password: 'password7', role: 'admin', branch: 'agadir' }));
+  const pa = client('agadir'), look = client('marrakech'), all = client('');
+  for (const c of [pa, look, all]) ok(await c('POST', '/login', { username: 'p-aga', password: 'password7' }));
+  const id = await mk({ qty: 5000, cost: 1000, price: 2000 });
+  ok(await pa('POST', '/cash/move', { type: 'cash_in', amount: 50000, account: 'cash' }));
+  // يقرأ مراكش
+  assert.ok(ok(await look('GET', '/report')));
+  assert.ok(ok(await look('GET', '/cash')));
+  // لا يكتب في مراكش، مهما أرسل
+  bad(await look('POST', '/expenses', { category: 'الماء', amount: 100, branch: 'marrakech' }), 403);
+  bad(await look('POST', '/cash/move', { type: 'cash_in', amount: 100, account: 'cash', branch: 'marrakech' }), 403);
+  bad(await pa('POST', '/sales', { paid: 2000, branch: 'marrakech', lines: [{ productId: id, unit: 'حبة', qty: 1000 }] }), 403);
+  const sm = ok(await admin('POST', '/sales', { paid: 2000, lines: [{ productId: id, unit: 'حبة', qty: 1000 }] }));
+  bad(await pa('POST', `/docs/${sm._id}/cancel`, { reason: 'x' }), 403);
+  bad(await pa('POST', `/products/${id}/count`, { qty: 0, branch: 'marrakech' }), 403);
+  // يكتب في أكادير حتى وهو يعرض «الكل» أو مراكش: العملية تذهب لمدينته
+  const e = ok(await look('POST', '/expenses', { category: 'الماء', amount: 100 }));
+  const ed = ok(await pa('GET', `/docs/${e._id}`));
+  assert.equal(ed.branch, 'agadir'); assert.match(ed.number, /^DP-AGA-\d{4}-\d{5}$/);
+  // ثمن أكادير مستقل
+  ok(await pa('PUT', `/products/${id}`, { name: 'p-shared', baseUnit: 'حبة', units: [], price: 2500 }));
+  const seenBy = async (c) => ok(await c('GET', '/products')).find((p) => p._id === id);
+  assert.deepEqual([(await seenBy(pa)).price, (await seenBy(admin)).price, (await seenBy(pa)).name], [2500, 2000, 'p-shared']);
+  ok(await pa('POST', `/products/${id}/count`, { qty: 3000, cost: 1000 }));
+  const sa = ok(await pa('POST', '/sales', { paid: 2500, lines: [{ productId: id, unit: 'حبة', qty: 1000 }] }));
+  const d = ok(await pa('GET', `/docs/${sa._id}`));
+  assert.deepEqual([d.lines[0].price, d.branch], [2500, 'agadir']); assert.match(d.number, /^BL-AGA-/);
+  // المستخدمون: مدينته فقط، ولا مدير عام
+  bad(await pa('POST', '/users', { name: 'x', username: 'x-mrk', password: 'password7', role: 'seller', branch: 'marrakech' }), 403);
+  bad(await pa('POST', '/users', { name: 'x', username: 'x-boss', password: 'password7', role: 'admin' }), 403);
+  ok(await pa('POST', '/users', { name: 'بائع أكادير 2', username: 'x-aga', password: 'password7', role: 'seller', branch: 'agadir' }));
+  const boss = ok(await pa('GET', '/users')).find((u) => u.username === 'boss');
+  bad(await pa('PUT', `/users/${boss._id}`, { name: 'x', role: 'seller', branch: 'agadir' }), 403);
 });
