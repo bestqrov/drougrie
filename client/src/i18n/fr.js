@@ -815,6 +815,7 @@ export const FR = {
   "منتجات يجب تزويدها": "Produits à réapprovisionner",
   "لا شيء. المخزون كافٍ.": "Rien à signaler. Le stock est suffisant.",
   "منتجات أخرى": "autres produits",
+  "معلومات المحل والمستخدمون": "Infos du magasin et utilisateurs",
   "صباح الخير": "Bonjour",
   "مرحبا": "Bonjour",
   "مساء الخير": "Bonsoir",

@@ -204,8 +204,8 @@ function CloseForm({ cash, onDone }) {
 export function Settings() {
   const { admin } = useApp(), [tab, setTab] = useState(admin ? 'shop' : 'me');
   // البائع يرى حسابه فقط
-  const tabs = admin ? [['shop', 'المحل'], ['users', 'المستخدمون'], ['audit', 'سجل العمليات'], ['me', 'حسابي']] : [['me', 'حسابي']];
-  return <Page title="الإعدادات" sub={admin ? 'معلومات المحل والمستخدمون وسجل العمليات' : 'حسابك وكلمة السر'} actions={tabs.length > 1 && <div className="seg">{tabs.map(([k, t]) => <button key={k} aria-pressed={tab === k} onClick={() => setTab(k)}>{t}</button>)}</div>}>{{ shop: <Shop />, users: <Users />, audit: <Audit />, me: <MyAccount /> }[tab]}</Page>;
+  const tabs = admin ? [['shop', 'المحل'], ['users', 'المستخدمون'], ['me', 'حسابي']] : [['me', 'حسابي']];
+  return <Page title="الإعدادات" sub={admin ? 'معلومات المحل والمستخدمون' : 'حسابك وكلمة السر'} actions={tabs.length > 1 && <div className="seg">{tabs.map(([k, t]) => <button key={k} aria-pressed={tab === k} onClick={() => setTab(k)}>{t}</button>)}</div>}>{{ shop: <Shop />, users: <Users />, me: <MyAccount /> }[tab]}</Page>;
 }
 // كل مستخدم يغير كلمة سره بنفسه
 function MyAccount() {
@@ -323,9 +323,3 @@ function Users() {
 }
 const LABEL = { name: 'الاسم', ref: 'المرجع', category: 'الصنف', baseUnit: 'الوحدة', units: 'الوحدات', price: 'الثمن', minStock: 'حد التنبيه', active: 'مفعل', phone: 'الهاتف', address: 'العنوان', ice: 'ICE', taxId: 'IF', rc: 'RC', patente: 'Patente', creditLimit: 'سقف الكريدي', footer: 'نص الفاتورة', maxDiscount: 'أقصى تخفيض', role: 'الصلاحية', branch: 'المدينة' };
 const showValue = (k, v) => (['price', 'creditLimit'].includes(k) ? money(v) : k === 'minStock' ? v / 1000 : k === 'units' ? v.map((u) => `${u.name}=${u.factor / 1000} (${money(u.price)})`).map(tr).join(' / ') || 'لا شيء' : typeof v === 'boolean' ? (v ? 'نعم' : 'لا') : k === 'role' ? (v === 'admin' ? 'مدير' : 'بائع') : v || 'فارغ');
-function Audit() {
-  const { branches } = useApp(), show = (k, v) => (k === 'branch' ? branches[v] ?? 'كل المدن' : showValue(k, v));
-  const [page, setPage] = useState(0), q = useLoad(`/audit?page=${page}`);
-  const diff = (r) => (r.before && r.after ? Object.keys(r.after).filter((k) => LABEL[k] && JSON.stringify(r.before[k]) !== JSON.stringify(r.after[k])) : []);
-  return <State q={q}><div className="card table"><table><thead><tr><th>التاريخ</th><th>المستخدم</th><th>العملية</th><th>التفاصيل</th></tr></thead><tbody>{q.data?.rows.map((r) => <tr key={r._id}><td><bdi dir="ltr">{dateTime(r.at)}</bdi></td><td>{r.user.name}</td><td>{r.action}</td><td>{r.label}{diff(r).map((k) => <small key={k} className="block muted">{LABEL[k]}: {show(k, r.before[k])} ← {show(k, r.after[k])}</small>)}</td></tr>)}</tbody></table></div><div className="pager">{page > 0 && <button onClick={() => setPage(page - 1)}>الأحدث</button>}{q.data?.more && <button onClick={() => setPage(page + 1)}>الأقدم</button>}</div></State>;
-}
