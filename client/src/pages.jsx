@@ -4,21 +4,14 @@ import { tr } from './i18n/lang.js';
 import { print } from './docs.jsx';
 import { TransferForm } from './transfer.jsx';
 import { canPickFolder, forgetFolder, getFolder, isStale, pickFolder, saveBackup } from './backup.js';
-import { Donut, Gauge, Ring, Trend, ratio, series } from './charts.jsx';
 
 // ---------- لوحة القيادة: إحصائيات المحل كله ----------
 export function Home({ children }) {
   const [per, setPer] = useState({ kind: 'month' });
   const q = useLoad(`/report?${range(per.kind, per.from, per.to)}`), r = q.data;
-  // يوم واحد لا يكفي لرسم بياني، فنعرض معه آخر 14 يومًا.
-  const oneDay = ['today', 'yesterday'].includes(per.kind);
-  const [recent] = useState(() => { const d = new Date(); return new URLSearchParams({ from: new Date(d.getFullYear(), d.getMonth(), d.getDate() - 13).toISOString() }).toString(); });
-  const trend = useLoad(oneDay ? `/report?${recent}` : null);
-  const span = new URLSearchParams(oneDay ? recent : range(per.kind, per.from, per.to)), src = oneDay ? trend.data : r;
-  const rows = src && series(src.days, span.get('from'), span.get('to'));
-  return <Page title="لوحة القيادة" sub="المبيعات والأرباح والمصاريف ووضعية المحل" actions={<Period value={per} onChange={setPer} />}>{children}<State q={q}>{r && <Report r={r} rows={rows} title={oneDay ? 'آخر 14 يومًا' : 'الفترة المختارة'} />}</State></Page>;
+  return <Page title="لوحة القيادة" sub="المبيعات والأرباح والمصاريف ووضعية المحل" actions={<Period value={per} onChange={setPer} />}>{children}<State q={q}>{r && <Report r={r} />}</State></Page>;
 }
-function Report({ r, rows, title }) {
+function Report({ r }) {
   const { branches } = useApp();
   const t = r.totals, gross = t.sales - t.cost, net = gross - t.expense + t.other;
   return <>
@@ -28,26 +21,6 @@ function Report({ r, rows, title }) {
       <div className="card"><h2>السيولة الآن</h2><Money v={r.cash + r.bank} /><p>الصندوق <Money v={r.cash} cur={false} /> + البنك <Money v={r.bank} cur={false} /></p></div>
     </div>
     {r.branches.length > 1 && <section className="card table compare"><h2>مقارنة المدن</h2><table><thead><tr><th>المدينة</th><th className="end">المبيعات</th><th className="end">ربح السلع</th><th className="end">المصاريف</th><th className="end">الصندوق الآن</th><th className="end">البنك الآن</th><th className="end">قيمة المخزون</th></tr></thead><tbody>{r.branches.map((b) => <tr key={b._id}><td><b>{branches[b._id]}</b></td><td className="end"><Money v={b.sales} cur={false} /></td><td className="end"><Money v={b.sales - b.cost} cur={false} /></td><td className="end"><Money v={b.expense} cur={false} /></td><td className="end"><Money v={b.cash} cur={false} /></td><td className="end"><Money v={b.bank} cur={false} /></td><td className="end"><Money v={b.stockValue} cur={false} /></td></tr>)}</tbody></table></section>}
-    <div className="board">
-      {rows?.length ? <Trend rows={rows} title={title} /> : <div className="card state">لا توجد بيانات للرسم</div>}
-      <Gauge title="هامش الربح" sub="ربح السلع من المبيعات" value={ratio(gross, t.sales)} />
-    </div>
-    <div className="rings">
-      <Donut title="توزيع المصاريف" rows={r.cats} empty="لا توجد مصاريف في هذه الفترة" />
-      <Ring title="المصاريف من الربح" value={ratio(t.expense, gross)} color="#d5524f"><Money v={t.expense} /> من أصل <Money v={gross} /></Ring>
-      <Ring title="تحصيل الكريدي من الدخل" value={ratio(r.flows.collected, r.flows.in)} color="#17a56b"><Money v={r.flows.collected} /> من أصل <Money v={r.flows.in} /></Ring>
-      <Ring title="الصندوق من السيولة" value={ratio(r.cash, r.cash + r.bank)} color="#d99a1c"><Money v={r.cash} /> من أصل <Money v={r.cash + r.bank} /></Ring>
-    </div>
-    <div className="cols">
-      <section className="card"><h2>النتيجة المالية للفترة</h2><dl>
-        <dt>المبيعات</dt><dd><Money v={t.sales} /></dd><dt>تكلفة السلع المباعة</dt><dd><Money v={-t.cost} /></dd><dt>المصاريف</dt><dd><Money v={-t.expense} /></dd><dt>فروق الجرد والصندوق</dt><dd><Money v={t.other} /></dd><dt className="strong">النتيجة الصافية التقديرية</dt><dd className="strong"><Money v={net} sign /></dd></dl></section>
-      <section className="card"><h2>حركة النقود في الفترة</h2><dl><dt>دخل</dt><dd><Money v={r.flows.in} /></dd><dt>منه تحصيل الكريدي</dt><dd><Money v={r.flows.collected} /></dd><dt>خرج</dt><dd><Money v={r.flows.out} /></dd><dt>الضريبة TVA في فواتير الفترة</dt><dd><Money v={t.tva} /></dd></dl><p className="muted">هذه الضريبة ليست ربحًا، لذلك لا تدخل في النتيجة.</p></section>
-      <section className="card"><h2>الوضعية الآن</h2><dl><dt>ديون على الزبائن ({r.receivable.count})</dt><dd><Money v={r.receivable.amount} /></dd><dt>ديون للموردين، كل المدن ({r.payable.count})</dt><dd><Money v={r.payable.amount} /></dd><dt>قيمة المخزون بالتكلفة</dt><dd><Money v={r.stockValue} /></dd></dl><p className="muted"><a href="#/inventory">جرد السنة بالتفصيل</a></p></section>
-      <section className="card"><h2>منتجات يجب شراؤها</h2>{r.low.length ? <dl className="scroll">{r.low.map((p) => <div key={p.branch + p._id}><dt>{p.name} <City d={p} /></dt><dd className={p.qty <= 0 ? 'neg' : ''}><Qty v={p.qty} unit={p.baseUnit} /></dd></div>)}</dl> : <p className="muted">لا يوجد منتج تحت حد التنبيه</p>}</section>
-      <section className="card"><h2>الأكثر مبيعًا</h2>{r.top.length ? <dl>{r.top.map((p) => <div key={p._id}><dt>{p.name} <small className="muted"><Qty v={p.qty} unit={p.unit} /></small></dt><dd><Money v={p.sales} /></dd></div>)}</dl> : <p className="muted">لا توجد مبيعات في هذه الفترة</p>}</section>
-      <section className="card"><h2>المصاريف حسب التصنيف</h2>{r.cats.length ? <dl>{r.cats.map((c) => <div key={c._id}><dt>{c._id}</dt><dd><Money v={c.amount} /></dd></div>)}</dl> : <p className="muted">لا توجد مصاريف في هذه الفترة</p>}</section>
-    </div>
-    {rows?.length > 0 && <section className="card table"><h2>تفاصيل الرسم: {title}</h2><table><thead><tr><th>التاريخ</th><th className="end">المبيعات</th><th className="end">ربح السلع</th><th className="end">المصاريف</th></tr></thead><tbody>{[...rows].reverse().map((d) => <tr key={d.id}><td><bdi dir="ltr">{d.label}</bdi></td><td className="end"><Money v={d.sales} cur={false} /></td><td className="end"><Money v={d.profit} cur={false} /></td><td className="end"><Money v={d.expense} cur={false} /></td></tr>)}</tbody></table></section>}
   </>;
 }
 
