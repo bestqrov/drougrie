@@ -307,7 +307,7 @@ function Shop() {
       <Box color="amber" icon="percent" title="قواعد البيع" sub="حدود البائعين"><Field icon="percent" label="أقصى تخفيض للبائع (%)"><NumInput value={f.maxDiscount} onChange={(v) => set({ ...f, maxDiscount: v })} /></Field></Box>
       <div className="save-bar"><button className="primary big" disabled={busy}>حفظ المعلومات</button></div>
     </form>
-    <Box color="green" icon="shield" title="النسخ الاحتياطي" sub="كل البيانات ما عدا كلمات السر"><Backup /><MailBackup /></Box>
+    <Box color="green" icon="shield" title="النسخ الاحتياطي" sub="كل البيانات ما عدا كلمات السر" className="set-card c-green wide"><div className="backup-cols"><Backup /><MailBackup /></div></Box>
   </div>;
 }
 function Users() {

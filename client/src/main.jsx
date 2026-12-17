@@ -108,12 +108,14 @@ function Root() {
           {bellOpen && <><div className="bell-shade" onClick={() => setBellOpen(false)} /><div className="bell-list" role="dialog" aria-label="منتجات يجب تزويدها"><h3>منتجات يجب تزويدها</h3>{low ? <ul>{lows.slice(0, 50).map((p) => <li key={p._id}><a href="#/products" onClick={() => setBellOpen(false)}><span><b><bdi>{p.name}</bdi></b>{p.ref && <small><bdi dir="ltr">{p.ref}</bdi></small>}</span><span className="neg"><Qty v={p.qty} unit={p.baseUnit} /></span></a></li>)}</ul> : <p className="muted">لا شيء. المخزون كافٍ.</p>}{low > 50 && <p className="muted">و {low - 50} منتجات أخرى</p>}</div></>}</div><span className="hello"><b>{me.user.name}</b><small>{role(me.user)}</small></span></header>
       <div className="crumbs"><a href="#/home" aria-label="البداية"><Icon n="house" /></a><span>/</span>{group && <><span>{group}</span><span>/</span></>}<span>{crumb}</span><Cities /></div>
       <div className="body"><nav className="side-menu" aria-label="القائمة">{sections}<button onClick={logout}>خروج</button></nav>
-      <main>{home && city !== home && <div className="readonly" role="status"><Icon n="eye" /><span>{city ? `أنت تطلع على ${me.branches[city]}` : 'أنت تطلع على كل المدن'}: للاطلاع فقط. العمليات تُسجل في {me.branches[home]}.</span><button type="button" onClick={() => setBranch(home)}>الرجوع إلى {me.branches[home]}</button></div>}<TransitBanner page={`${cur}${id ?? ''}`} />{admin && cur !== 'settings' && isStale(me.shop.lastBackup, 3) && <div className="backup-nag" role="status"><Icon n="bell" /><span>{me.shop.lastBackup ? 'مرت أكثر من 3 أيام على آخر نسخة احتياطية.' : 'لم تُحفظ أي نسخة احتياطية بعد.'}</span><button type="button" className="primary" onClick={backupNow}>حفظ نسخة الآن</button></div>}{view()}</main></div>
+      <main>{home && city !== home && <div className="readonly" role="status"><Icon n="eye" /><span>{city ? `أنت تطلع على ${me.branches[city]}` : 'أنت تطلع على كل المدن'}: للاطلاع فقط. العمليات تُسجل في {me.branches[home]}.</span><button type="button" onClick={() => setBranch(home)}>الرجوع إلى {me.branches[home]}</button></div>}<TransitBanner page={`${cur}${id ?? ''}`} />{admin && cur !== 'settings' && isStale(me.shop.lastBackup, 3) && <div className="backup-nag" role="status"><Icon n="bell" /><span>{me.shop.lastBackup ? 'مرت أكثر من 3 أيام على آخر نسخة احتياطية.' : 'لم تُحفظ أي نسخة احتياطية بعد.'}</span><button type="button" className="primary" onClick={backupNow}>حفظ نسخة الآن</button></div>}{view()}<Copy /></main></div>
     </div>
     <div className="tabs">{tabs.map(([k, i, t]) => Link([k, i, { home: 'الرئيسية', sell: 'بيع' }[k] ?? t]))}<button onClick={() => setMenu(!menu)} aria-expanded={menu}><Icon n="more" /><span>المزيد</span></button></div>
     {Toast}
   </App.Provider>;
 }
+
+const Copy = () => <footer className="copy" dir="ltr">© {new Date().getFullYear()} IBRAGESTION</footer>;
 
 function Login() {
   const [f, set] = useState({}), [err, setErr] = useState(''), [busy, setBusy] = useState(false), [setup, setSetup] = useState(null), [seen, setSeen] = useState(false);
@@ -139,7 +141,7 @@ function Login() {
       {err && <p className="error" role="alert">{err}</p>}
       <button className="enter" disabled={busy}>{busy ? 'جارٍ الدخول…' : first ? 'إنشاء الحساب' : 'دخول'}</button>
     </form>
-    <footer><span>الدروكري</span><span>{Object.values(setup?.branches ?? {}).map(tr).join(' · ')}</span></footer></div>;
+    <footer><span>الدروكري</span><span>{Object.values(setup?.branches ?? {}).map(tr).join(' · ')}</span><span dir="ltr">© {new Date().getFullYear()} IBRAGESTION</span></footer></div>;
 }
 
 const token = /^\/i\/([0-9a-f]{32})$/.exec(location.pathname)?.[1];
