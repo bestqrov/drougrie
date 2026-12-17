@@ -23,7 +23,11 @@ const viewProduct = (req, { stock, ...p }) => {
 };
 const inBranch = (req) => (req.branch ? { branch: req.branch } : {});
 const viewDoc = (req, d) => {
-  if (!isAdmin(req)) { delete d.r; d.lines?.forEach((l) => { delete l.cost; delete l.retCost; }); }
+  if (!isAdmin(req)) {
+    delete d.r; d.lines?.forEach((l) => { delete l.cost; delete l.retCost; });
+    // في النقل، الثمن هو التكلفة: لا يصل إلى البائع
+    if (d.type === 'stock_transfer') { delete d.total; delete d.received?.lost; d.lines?.forEach((l) => { delete l.price; delete l.total; delete l.net; }); }
+  }
   return d;
 };
 function dates(q) {
@@ -142,6 +146,7 @@ export function createApp() {
   api.post('/promises', op((c, b) => L.promise(c, b)));
   api.post('/docs/:id/advance', op((c, b, q) => L.advance(c, q.params.id, b)));
   api.post('/payments', op((c, b) => L.payment(c, b)));
+  api.post('/docs/:id/receive', op((c, b, q) => L.receiveTransfer(c, q.params.id, b)));
   api.post('/docs/:id/wait', op((c, b, q) => L.setWait(c, q.params.id, b)));
   api.post('/invoices', admin, op((c, b) => L.invoice(c, b)));
   api.post('/purchases', admin, op((c, b) => L.purchase(c, b)));
@@ -162,6 +167,12 @@ export function createApp() {
     if (s) q.$or = [{ number: { $regex: s, $options: 'i' } }, { 'party.name': { $regex: s, $options: 'i' } }, { note: { $regex: s, $options: 'i' } }];
     const rows = await col('docs').find(q, { projection: { token: 0 } }).sort({ at: -1, _id: -1 }).skip(skip(req.query)).limit(51).toArray();
     res.json({ rows: rows.slice(0, 50).map((d) => viewDoc(req, d)), more: rows.length > 50 });
+  });
+  // الإرساليات التي في الطريق: القادمة إلى المدينة والخارجة منها
+  api.get('/transfers/transit', async (req, res) => {
+    const where = req.branch ? { $or: [{ branch: req.branch }, { toBranch: req.branch }] } : {};
+    const rows = await col('docs').find({ type: 'stock_transfer', status: 'confirmed', stage: 'transit', ...where }, { projection: { number: 1, at: 1, branch: 1, toBranch: 1, transport: 1, 'lines.name': 1 } }).sort({ at: 1 }).limit(100).toArray();
+    res.json(rows);
   });
   // بونات الزبون التي لم تدخل في أي فاتورة وما زال أجلها مفتوحًا
   api.get('/invoiceable/:partyId', admin, async (req, res) => {
@@ -191,7 +202,9 @@ export function createApp() {
   });
   api.get('/docs/:id', async (req, res) => {
     const d = await col('docs').findOne({ _id: oid(req.params.id) });
-    if (!d || (!isAdmin(req) && (!SALE_TYPES.includes(d.type) || d.branch !== req.branch))) fail('العملية غير موجودة', 404);
+    // البائع يرى عملياته، والإرساليات الخارجة من مدينته أو القادمة إليها
+    const mine = SALE_TYPES.includes(d?.type) ? d.branch === req.branch : d?.type === 'stock_transfer' && [d.branch, d.toBranch].includes(req.branch);
+    if (!d || (!isAdmin(req) && !mine)) fail('العملية غير موجودة', 404);
     res.json(viewDoc(req, d));
   });
 

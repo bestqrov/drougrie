@@ -3,6 +3,7 @@ import { canInvoice, isoDay, useApp, useLoad, useSubmit, Money, Qty, Icon, Modal
 
 import { tr } from './i18n/lang.js';
 import { DeliveryNote, Invoice } from './bl.jsx';
+import { ReceiveForm, TransferPaper } from './transfer.jsx';
 
 export function Status({ d }) {
   if (d.status === 'cancelled') return <span className="tag red">ملغاة</span>;
@@ -12,6 +13,7 @@ export function Status({ d }) {
     if (late) return <span className="tag red">{quote ? 'انتهت صلاحيته' : 'متأخرة'}</span>;
     return <span className="tag amber">{d.next.length ? 'تسليم جزئي' : 'في الانتظار'}</span>;
   }
+  if (d.type === 'stock_transfer') return d.stage === 'transit' ? <span className="tag amber">في الطريق</span> : d.received?.short?.length ? <span className="tag red">وصلت ناقصة</span> : <span className="tag green">وصلت</span>;
   if (!['sale', 'purchase'].includes(d.type)) return <span className="tag">{TYPE[d.type]}</span>;
   if (d.paid + (d.advance ?? 0) >= d.total) return <span className="tag green">مؤداة</span>;
   return <span className="tag amber">{d.paid || d.advance ? 'أداء جزئي' : 'كريدي'}</span>;
@@ -94,7 +96,7 @@ export function print(size, title) {
 const waPhone = (p) => { const d = (p ?? '').replace(/\D/g, ''); return /^0\d{9}$/.test(d) ? `212${d.slice(1)}` : /^212\d{9}$/.test(d) ? d : ''; };
 
 export function DocPage({ id }) {
-  const { admin, shop, branches, setBranch } = useApp();
+  const { admin, shop, branches, setBranch, branch } = useApp();
   const q = useLoad(`/docs/${id}`), d = q.data, promised = ['quote', 'order'].includes(d?.type), open = promised && d.status === 'confirmed' && d.stage === 'open';
   const left = open && d.next.length > 0 ? d.lines.filter((l) => l.qty > l.doneQty) : [];
   const [modal, setModal] = useState('');
@@ -103,19 +105,21 @@ export function DocPage({ id }) {
     const text = [`${shop.name}`, `${TYPE[d.type]} رقم ${d.number} — ${date(d.at)}`, ...(d.lines ?? []).map((l) => `• ${l.name}: ${num(l.qty)} ${l.unit} = ${money(l.total)}`), `المجموع: ${money(net)} درهم`, d.advance > 0 && `التسبيق: ${money(d.advance)} درهم`, (d.type === 'sale' || d.advance > 0) && rest > 0 && `الباقي: ${money(rest)} درهم`, d.type === 'payment_in' && !d.deposit && `الدين المتبقي: ${money(d.balanceAfter)} درهم`, d.token && `${d.type === 'sale' ? 'رابط البون' : 'رابط الوثيقة'}: ${location.origin}/i/${d.token}`].filter(Boolean).map(tr).join('\n');
     window.open(`https://wa.me/${waPhone(d.party?.phone)}?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
   };
-  const reversible = d?.status === 'confirmed' && (promised ? !d.next.length : admin);
+  const reversible = d?.status === 'confirmed' && (promised ? !d.next.length : admin) && (d.type !== 'stock_transfer' || d.stage === 'transit');
+  const receivable = d?.type === 'stock_transfer' && d.status === 'confirmed' && d.stage === 'transit' && (admin || d.toBranch === branch);
   return <State q={q}>{d && <div className="doc">
     <div className="head noprint"><button className="icon" onClick={() => history.back()} aria-label="رجوع"><Icon n="back" /></button><h1><bdi dir="ltr">{d.number}</bdi> <Status d={d} /></h1><div className="actions">
       {d.type === 'sale' && <a className="btn primary" href="#/sell">بيع جديد</a>}
+      {receivable && <button className="primary" onClick={() => setModal('receive')}><Icon n="truck" />تأكيد الاستلام</button>}
       {open && <a className="btn primary" href={`#/sell/${d._id}`} onClick={() => admin && setBranch(d.branch)}><Icon n="sell" />{d.type === 'quote' ? 'تحويل إلى بيع' : 'تسليم وبيع'}</a>}
       {open && d.type === 'order' && <button onClick={() => setModal('wait')}><Icon n="date" />سبب الانتظار</button>}
       {open && d.type === 'order' && rest > 0 && <button onClick={() => setModal('advance')}><Icon n="coin" />تسجيل تسبيق</button>}
       {open && d.type === 'quote' && <a className="btn" href={`#/order/${d._id}`} onClick={() => admin && setBranch(d.branch)}><Icon n="order" />تحويل إلى طلبية</a>}
       {d.type === 'sale' && admin && d.status === 'confirmed' && !d.invoice && canInvoice(d.at) && <a className="btn" href={`#/invoice/bl-${d._id}`}><Icon n="list" />فاتورة</a>}
-      {d.type === 'sale' ? <button onClick={() => print('a5', d.number)}><Icon n="print" />طباعة البون A5</button> : promised ? <button onClick={() => print('a5', d.number)}><Icon n="print" />طباعة A5</button> : d.type === 'invoice' ? null : <button onClick={() => print('ticket')}><Icon n="print" />تذكرة</button>}<button onClick={() => print('a4', d.number)}><Icon n="print" />A4 / PDF</button>
+      {d.type === 'sale' ? <button onClick={() => print('a5', d.number)}><Icon n="print" />طباعة البون A5</button> : promised ? <button onClick={() => print('a5', d.number)}><Icon n="print" />طباعة A5</button> : ['invoice', 'stock_transfer'].includes(d.type) ? null : <button onClick={() => print('ticket')}><Icon n="print" />تذكرة</button>}<button onClick={() => print('a4', d.number)}><Icon n="print" />A4 / PDF</button>
       {['sale', 'sale_return', 'payment_in', 'invoice', 'quote', 'order'].includes(d.type) && <button onClick={wa}>واتساب</button>}
       {reversible && !d.invoice && ['sale', 'purchase'].includes(d.type) && d.lines.some((l) => l.qty > l.retQty) && <button onClick={() => setModal('return')}>إرجاع سلعة</button>}
-      {reversible && !d.hasReturn && !d.invoice && ['sale', 'purchase', 'payment_in', 'payment_out', 'expense', 'invoice', 'quote', 'order'].includes(d.type) && <button className="danger" onClick={() => setModal('cancel')}>إلغاء العملية</button>}
+      {reversible && !d.hasReturn && !d.invoice && ['sale', 'purchase', 'payment_in', 'payment_out', 'expense', 'invoice', 'quote', 'order', 'stock_transfer'].includes(d.type) && <button className="danger" onClick={() => setModal('cancel')}>إلغاء العملية</button>}
     </div></div>
     {d.source && <p className="notice noprint">أُنشئت من <a href={`#/doc/${d.source._id}`}><bdi dir="ltr">{d.source.number}</bdi></a></p>}
     {d.next?.length > 0 && <p className="notice noprint">تم تحويلها إلى {d.next.map((n) => <a key={n._id} href={`#/doc/${n._id}`}><bdi dir="ltr">{n.number}</bdi> </a>)}</p>}
@@ -128,8 +132,9 @@ export function DocPage({ id }) {
     {d.ref && <p className="notice noprint">العملية الأصلية: <a href={`#/doc/${d.ref._id}`}><bdi dir="ltr">{d.ref.number}</bdi></a></p>}
     {d.invoice && <p className="notice noprint">هذا البون داخل الفاتورة {admin ? <a href={`#/doc/${d.invoice._id}`}><bdi dir="ltr">{d.invoice.number}</bdi></a> : <bdi dir="ltr">{d.invoice.number}</bdi>}{admin && '. لتعديله ألغِ الفاتورة أولًا.'}</p>}
     {d.type === 'invoice' && !d.party.ice && <p className="notice noprint">لا يوجد ICE لهذا الزبون في الفاتورة. إن كان شركة، ألغِ الفاتورة وأضف ICE في حسابه ثم أعد إنشاءها.</p>}
-    {d.type === 'sale' || promised ? <DeliveryNote doc={d} shop={shop} /> : d.type === 'invoice' ? <Invoice doc={d} shop={shop} /> : <Paper doc={d} shop={shop} branches={branches} />}
+    {d.type === 'stock_transfer' ? <TransferPaper doc={d} shop={shop} admin={admin} branches={branches} /> : d.type === 'sale' || promised ? <DeliveryNote doc={d} shop={shop} /> : d.type === 'invoice' ? <Invoice doc={d} shop={shop} /> : <Paper doc={d} shop={shop} branches={branches} />}
     <p className="muted noprint">سجلها {d.user.name}{admin && d.type === 'sale' && <> — التكلفة <Money v={d.r.cost} />، الربح <Money v={d.r.sales - d.r.cost} /></>}</p>
+    {modal === 'receive' && <ReceiveForm d={d} onClose={() => setModal('')} onDone={() => { setModal(''); q.reload(); }} />}
     {modal === 'wait' && <WaitForm d={d} onClose={() => setModal('')} onDone={() => { setModal(''); q.reload(); }} />}
     {modal === 'cancel' && <Cancel d={d} onClose={() => setModal('')} onDone={() => { setModal(''); q.reload(); }} />}
     {modal === 'advance' && <Advance d={d} rest={rest} onClose={() => setModal('')} onDone={() => { setModal(''); q.reload(); }} />}

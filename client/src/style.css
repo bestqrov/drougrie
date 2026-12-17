@@ -269,3 +269,14 @@ img.mark{flex:none;object-fit:contain;background:#fff;border-radius:8px}.brand i
 @media(max-width:1100px){.p-acts span{display:none}}
 @media(max-width:720px){.p-head{display:none}.p-rows,.p-rows.adm{--cols:1fr auto}.p-row{grid-template-areas:'n n' 'q p' 'a c';gap:6px 10px;padding:12px 14px}
   .p-name{grid-area:n}.p-qty{grid-area:q}.p-price{grid-area:p}.p-cost{grid-area:c}.p-acts{grid-area:a}.p-cost:not(:empty)::before{content:var(--t-cost);font-size:.8rem}.p-acts span{display:inline}.p-group .sum{margin-inline-start:0;width:100%}}
+/* نقل السلعة */
+.transfer-form fieldset{gap:10px}
+.transit{display:grid;gap:6px;margin-bottom:14px}.transit a{display:flex;gap:10px;align-items:center;padding:10px 14px;border:1px solid #9cc3f5;border-radius:10px;background:#eaf3ff;color:#174a8b;text-decoration:none}
+.transit a:hover{background:#dcebff}.transit a>span{flex:1}.transit .ico{width:22px;height:22px;flex:none}.transit em{font-style:normal;font-weight:700;padding:4px 12px;border-radius:8px;background:#1d4ed8;color:#fff;white-space:nowrap}.transit small{color:var(--muted)}
+.paper.transfer .route{display:flex;align-items:center;justify-content:center;gap:18px;margin:14px 0;padding:12px;border-radius:10px;background:#f4f7fb}.route span{display:grid;text-align:center}.route small{color:var(--muted)}.route b{font-size:1.15rem}.route .ico{width:30px;height:30px;color:var(--deep)}
+[dir=rtl] .route .ico{transform:scaleX(-1)}
+.t-info{display:grid;grid-template-columns:max-content 1fr max-content 1fr;gap:6px 14px;margin-bottom:14px}.t-info dt{color:var(--muted)}.t-info dd{font-weight:500}
+@media(max-width:600px){.t-info{grid-template-columns:max-content 1fr}}
+.recv{display:grid;gap:8px}.recv label{padding:8px 12px;border:1px solid var(--line);border-radius:10px}.recv input{max-width:120px}
+.signs{display:flex;justify-content:space-between;gap:20px;margin-top:40px}.signs span{flex:1;padding-top:40px;border-top:1px dashed #999;text-align:center;font-size:.85rem}
+@media screen{.signs{display:none}}

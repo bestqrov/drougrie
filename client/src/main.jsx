@@ -7,6 +7,7 @@ import './style.css';
 import { lang, setLang, tr } from './i18n/lang.js';
 import { App, api, currentBranch, Mark, fullDate, Icon, Qty, saveBranch } from './lib.jsx';
 import { Dashboard, SalesHub } from './home.jsx';
+import { TransitBanner } from './transfer.jsx';
 import { canPickFolder, getFolder, isStale, saveBackup } from './backup.js';
 import { Trade } from './trade.jsx';
 import { Purchase } from './purchase.jsx';
@@ -101,7 +102,7 @@ function Root() {
           {bellOpen && <><div className="bell-shade" onClick={() => setBellOpen(false)} /><div className="bell-list" role="dialog" aria-label="منتجات يجب تزويدها"><h3>منتجات يجب تزويدها</h3>{low ? <ul>{lows.slice(0, 50).map((p) => <li key={p._id}><a href="#/products" onClick={() => setBellOpen(false)}><span><b><bdi>{p.name}</bdi></b>{p.ref && <small><bdi dir="ltr">{p.ref}</bdi></small>}</span><span className="neg"><Qty v={p.qty} unit={p.baseUnit} /></span></a></li>)}</ul> : <p className="muted">لا شيء. المخزون كافٍ.</p>}{low > 50 && <p className="muted">و {low - 50} منتجات أخرى</p>}</div></>}</div><span className="hello"><b>{me.user.name}</b><small>{admin ? 'مدير' : 'بائع'}</small></span></header>
       <div className="crumbs"><a href="#/home" aria-label="البداية"><Icon n="house" /></a><span>/</span>{group && <><span>{group}</span><span>/</span></>}<span>{crumb}</span><Cities /></div>
       <div className="body"><nav className="side-menu" aria-label="القائمة">{sections}<button onClick={logout}>خروج</button></nav>
-      <main>{admin && cur !== 'settings' && isStale(me.shop.lastBackup, 3) && <div className="backup-nag" role="status"><Icon n="bell" /><span>{me.shop.lastBackup ? 'مرت أكثر من 3 أيام على آخر نسخة احتياطية.' : 'لم تُحفظ أي نسخة احتياطية بعد.'}</span><button type="button" className="primary" onClick={backupNow}>حفظ نسخة الآن</button></div>}{view()}</main></div>
+      <main><TransitBanner page={`${cur}${id ?? ''}`} />{admin && cur !== 'settings' && isStale(me.shop.lastBackup, 3) && <div className="backup-nag" role="status"><Icon n="bell" /><span>{me.shop.lastBackup ? 'مرت أكثر من 3 أيام على آخر نسخة احتياطية.' : 'لم تُحفظ أي نسخة احتياطية بعد.'}</span><button type="button" className="primary" onClick={backupNow}>حفظ نسخة الآن</button></div>}{view()}</main></div>
     </div>
     <div className="tabs">{tabs.map(([k, i, t]) => Link([k, i, { home: 'الرئيسية', sell: 'بيع' }[k] ?? t]))}<button onClick={() => setMenu(!menu)} aria-expanded={menu}><Icon n="more" /><span>المزيد</span></button></div>
     {Toast}

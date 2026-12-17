@@ -2,6 +2,7 @@ import { Fragment, useEffect, useState } from 'react';
 import { api, useApp, useLoad, useSubmit, Money, Qty, Icon, Modal, Field, NumInput, Select, Account, Choice, City, CityGate, Page, State, Period, range, cents, milli, plain, date, dateTime, money, More, TYPE, UNITS, CATEGORIES } from './lib.jsx';
 import { tr } from './i18n/lang.js';
 import { print } from './docs.jsx';
+import { TransferForm } from './transfer.jsx';
 import { canPickFolder, forgetFolder, getFolder, isStale, pickFolder, saveBackup } from './backup.js';
 import { Donut, Gauge, Ring, Trend, ratio, series } from './charts.jsx';
 
@@ -90,23 +91,8 @@ export function Products() {
       </section>)}
       {rows.length > 300 && <p className="muted">تظهر أول 300 نتيجة في كل صنف. استعمل البحث.</p>}
     </State>
-    {modal?.k === 'edit' && <ProductForm p={modal.p} onClose={close} />}{modal?.k === 'move' && <MoveStock products={q.data} onClose={close} />}{modal?.k === 'count' && <Count p={modal.p} onClose={close} />}{modal?.k === 'moves' && <Moves p={modal.p} onClose={close} />}
+    {modal?.k === 'edit' && <ProductForm p={modal.p} onClose={close} />}{modal?.k === 'move' && <TransferForm products={q.data} onClose={close} />}{modal?.k === 'count' && <Count p={modal.p} onClose={close} />}{modal?.k === 'moves' && <Moves p={modal.p} onClose={close} />}
   </Page>;
-}
-function MoveStock({ products, onClose }) {
-  const { branch, branches } = useApp(), ids = Object.keys(branches);
-  const [from, setFrom] = useState(branch || ids[0]), [to, setTo] = useState(ids.find((b) => b !== (branch || ids[0]))), [rows, setRows] = useState([{ id: '', qty: '' }]), [note, setNote] = useState(''), [submit, busy] = useSubmit();
-  const have = products.filter((p) => p.active && p.byBranch[from] > 0), names = Object.entries(branches);
-  const pickFrom = (b) => { setFrom(b); if (to === b) setTo(ids.find((x) => x !== b)); setRows([{ id: '', qty: '' }]); };
-  const lines = rows.map((r) => { const p = have.find((x) => x._id === r.id), qty = milli(r.qty); return { p, qty, ok: p && qty > 0 && qty <= p.byBranch[from] }; });
-  const edit = (i, o) => setRows(rows.map((r, j) => (j === i ? { ...r, ...o } : r)));
-  return <Modal title="نقل سلعة بين المدن" onClose={() => onClose()}><form onSubmit={async (e) => { e.preventDefault(); if (await submit('/stock/transfer', { from, to, note, lines: lines.map(({ p, qty }) => ({ productId: p._id, unit: p.baseUnit, qty })) }, { ok: 'تم نقل السلعة' })) onClose(true); }}>
-    <div className="two"><Field icon="pin" label="من"><Select value={from} onChange={pickFrom} options={names} /></Field><Field icon="pin" label="إلى"><Select value={to} onChange={setTo} options={names.filter(([k]) => k !== from)} /></Field></div>
-    {!have.length ? <p className="notice">لا توجد سلعة متوفرة في {branches[from]}</p> : <fieldset><legend>السلعة</legend>{rows.map((r, i) => <div key={i}><div className="row move"><Select aria-label="المنتج" value={r.id} onChange={(id) => edit(i, { id })} options={[['', 'اختر المنتج…'], ...have.filter((p) => p._id === r.id || !rows.some((x) => x.id === p._id)).map((p) => [p._id, p.name])]} /><NumInput aria-label="الكمية" placeholder="الكمية" value={r.qty} onChange={(qty) => edit(i, { qty })} />{rows.length > 1 && <button type="button" className="icon" aria-label="إزالة" onClick={() => setRows(rows.filter((_, j) => j !== i))}><Icon n="x" /></button>}</div>{lines[i].p && <small className={lines[i].qty > lines[i].p.byBranch[from] ? 'neg' : 'muted'}>المتوفر في {branches[from]}: <Qty v={lines[i].p.byBranch[from]} unit={lines[i].p.baseUnit} /></small>}</div>)}
-      <button type="button" disabled={rows.length >= have.length} onClick={() => setRows([...rows, { id: '', qty: '' }])}><Icon n="plus" />إضافة منتج</button></fieldset>}
-    <Field icon="edit" label="ملاحظة"><input value={note} onChange={(e) => setNote(e.target.value)} placeholder="السائق، رقم الإرسالية…" /></Field>
-    <button className="primary big" disabled={busy || !lines.every((l) => l.ok)}>تأكيد النقل</button>
-  </form></Modal>;
 }
 export function ProductForm({ p, onClose, bare, name }) {
   const { branch, branches } = useApp(), [city, setCity] = useState(branch);

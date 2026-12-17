@@ -22,6 +22,7 @@ function client(branch = 'marrakech') {
 const ok = (r) => { assert.equal(r.status, 200, JSON.stringify(r.d)); return r.d; };
 const bad = (r, status) => { assert.equal(r.status, status, JSON.stringify(r.d)); return r.d.error; };
 let n = 0;
+const TRUCK = { mode: 'car', date: new Date().toISOString().slice(0, 10), driver: 'سعيد', phone: '0600000000' };
 const mk = async (o = {}) => ok(await admin('POST', '/products', { name: `p${++n}`, baseUnit: 'حبة', units: [], price: 2000, ...o }))._id;
 const prod = async (id) => ok(await admin('GET', '/products')).find((p) => p._id === id);
 const report = async () => ok(await admin('GET', '/report'));
@@ -189,9 +190,10 @@ test('المدن: مخزون وصندوق وزبائن كل مدينة مستق�
 
   // النقل: نفس التكلفة، بلا أثر على النتيجة
   const before = ok(await all('GET', '/report'));
-  bad(await seller('POST', '/stock/transfer', { from: 'marrakech', to: 'agadir', lines: [line] }), 403);
-  bad(await admin('POST', '/stock/transfer', { from: 'agadir', to: 'marrakech', lines: [line] }), 409);
-  const t = ok(await all('POST', '/stock/transfer', { from: 'marrakech', to: 'agadir', lines: [{ ...line, qty: 4000 }] }));
+  bad(await seller('POST', '/stock/transfer', { from: 'marrakech', to: 'agadir', lines: [line], transport: TRUCK }), 403);
+  bad(await admin('POST', '/stock/transfer', { from: 'agadir', to: 'marrakech', lines: [line], transport: TRUCK }), 409);
+  const t = ok(await all('POST', '/stock/transfer', { from: 'marrakech', to: 'agadir', lines: [{ ...line, qty: 4000 }], transport: TRUCK }));
+  ok(await sel2('POST', `/docs/${t._id}/receive`, { lines: [{ qty: 4000 }] }));
   const after = ok(await all('GET', '/report'));
   assert.deepEqual(after.totals, before.totals); assert.equal(after.stockValue, before.stockValue);
   assert.deepEqual((await seen(all)).byBranch, { marrakech: 6000, agadir: 4000 });
@@ -334,7 +336,8 @@ test('جرد السنة: من الحركات، وكل سنة وحدها', async 
   const id = await mk({ qty: 10000, cost: 100 }), y = new Date().getFullYear(), get = async (yy, who = admin) => ok(await who('GET', `/inventory/${yy}`)).rows.find((r) => r._id === id);
   await col('stockMoves').updateMany({ productId: new ObjectId(id) }, { $set: { at: new Date(y - 1, 5, 1) } });
   ok(await admin('POST', '/sales', { paid: 6000, lines: [{ productId: id, unit: 'حبة', qty: 3000 }] }));
-  ok(await admin('POST', '/stock/transfer', { from: 'marrakech', to: 'agadir', lines: [{ productId: id, unit: 'حبة', qty: 2000 }] }));
+  const tr = ok(await admin('POST', '/stock/transfer', { from: 'marrakech', to: 'agadir', lines: [{ productId: id, unit: 'حبة', qty: 2000 }], transport: TRUCK }));
+  ok(await admin('POST', `/docs/${tr._id}/receive`, { lines: [{ qty: 2000 }] }));
   const v = (r) => [r.start, r.in, r.out, r.end, r.value];
   assert.deepEqual(v(await get(y - 1)), [0, 10000, 0, 10000, 1000]);
   assert.deepEqual(v(await get(y)), [10000, 0, -5000, 5000, 500]);
@@ -560,4 +563,38 @@ test('سبب انتظار الطلبية: لائحة محددة، و«أخرى»
   ok(await other('POST', '/login', { username: 'boss', password: 'password1' }));
   ok(await seller('POST', '/sales', { from: o._id, partyId: c, paid: 2000, lines: [{ productId: id, unit: 'حبة', qty: 1000 }] }));
   bad(await seller('POST', `/docs/${o._id}/wait`, { reason: 'في انتظار التوصيل' }), 409);
+});
+
+test('النقل بين المدن: معلومات النقل، في الطريق، ثم الاستلام مع الناقص', async () => {
+  const id = await mk({ qty: 10000, cost: 1000 }), line = { productId: id, unit: 'حبة', qty: 5000 };
+  const aga = client('agadir'); ok(await aga('POST', '/login', { username: 'boss', password: 'password1' }));
+  ok(await admin('POST', '/users', { name: 'بائع أكادير', username: 'trx', password: 'password9', role: 'seller', branch: 'agadir' }));
+  const selA = client('agadir'); ok(await selA('POST', '/login', { username: 'trx', password: 'password9' }));
+  // معلومات النقل إجبارية حسب الوسيلة
+  bad(await admin('POST', '/stock/transfer', { from: 'marrakech', to: 'agadir', lines: [line] }), 400);
+  bad(await admin('POST', '/stock/transfer', { from: 'marrakech', to: 'agadir', lines: [line], transport: { ...TRUCK, mode: 'truck' } }), 400);
+  bad(await admin('POST', '/stock/transfer', { from: 'marrakech', to: 'agadir', lines: [line], transport: { mode: 'company', date: TRUCK.date, phone: '0522000000', company: 'CTM' } }), 400);
+  const r0 = await report();
+  const t = ok(await admin('POST', '/stock/transfer', { from: 'marrakech', to: 'agadir', lines: [line], cost: 15000, transport: { mode: 'company', date: TRUCK.date, eta: `${TRUCK.date}T18:30`, phone: '0522000000', company: 'CTM', receipt: 'R-778', packages: 3 } }));
+  // في الطريق: خرجت من مراكش ولم تدخل أكادير
+  assert.deepEqual((await prod(id)).byBranch, { marrakech: 5000, agadir: 0 });
+  assert.ok(ok(await selA('GET', '/transfers/transit')).some((d) => d._id === t._id));
+  const seen = ok(await selA('GET', `/docs/${t._id}`));
+  assert.deepEqual([seen.transport.company, seen.transport.receipt, seen.total, seen.lines[0].price], ['CTM', 'R-778', undefined, undefined]);
+  assert.equal((await report()).totals.expense - r0.totals.expense, 15000); // ثمن النقل مصروف
+  bad(await seller('POST', `/docs/${t._id}/receive`, { lines: [{ qty: 5000 }] }), 403); // بائع مراكش
+  bad(await selA('POST', `/docs/${t._id}/receive`, { lines: [{ qty: 4000 }] }), 400); // ناقص بدون سبب
+  ok(await selA('POST', `/docs/${t._id}/receive`, { lines: [{ qty: 4000 }], note: 'علبة مكسورة', condition: 'damaged' }));
+  bad(await selA('POST', `/docs/${t._id}/receive`, { lines: [{ qty: 4000 }] }), 409);
+  assert.deepEqual((await prod(id)).byBranch, { marrakech: 5000, agadir: 4000 });
+  assert.equal((await report()).totals.other - r0.totals.other, -1000); // حبة ضائعة بتكلفتها
+  const both = client(''); ok(await both('POST', '/login', { username: 'boss', password: 'password1' }));
+  const inv = async (who) => ok(await who('GET', `/inventory/${new Date().getFullYear()}`)).rows.find((r) => r._id === id).end;
+  assert.deepEqual([await inv(both), await inv(admin), await inv(aga)], [9000, 5000, 4000]);
+  // إلغاء إرسالية في الطريق يرجع السلعة
+  const t2 = ok(await admin('POST', '/stock/transfer', { from: 'marrakech', to: 'agadir', lines: [{ ...line, qty: 2000 }], transport: TRUCK }));
+  assert.equal((await prod(id)).byBranch.marrakech, 3000);
+  ok(await admin('POST', `/docs/${t2._id}/cancel`, { reason: 'تأجيل' }));
+  assert.equal((await prod(id)).byBranch.marrakech, 5000);
+  bad(await admin('POST', `/docs/${t._id}/cancel`, { reason: 'x' }), 409);
 });

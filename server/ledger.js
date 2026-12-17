@@ -321,9 +321,10 @@ export async function cancelDoc(ctx, id, input) {
   if (!o) fail('العملية غير موجودة', 404);
   const promised = ['quote', 'order'].includes(o.type);
   if (ctx.role !== 'admin' && (!promised || o.branch !== ctx.branch)) fail('هذه العملية خاصة بالمدير', 403);
-  if (!promised && !['sale', 'purchase', 'payment_in', 'payment_out', 'expense', 'invoice'].includes(o.type)) fail('هذا النوع من العمليات لا يمكن إلغاؤه');
+  if (!promised && !['sale', 'purchase', 'payment_in', 'payment_out', 'expense', 'invoice', 'stock_transfer'].includes(o.type)) fail('هذا النوع من العمليات لا يمكن إلغاؤه');
   if (o.status !== 'confirmed') fail('العملية ملغاة من قبل', 409);
   if (promised) return cancelPromise(ctx, o, reason);
+  if (o.type === 'stock_transfer') return cancelTransfer(ctx, o, reason);
   if (o.invoice) fail(`هذا البون داخل الفاتورة ${o.invoice.number}. ألغِ الفاتورة أولًا.`, 409);
   if (o.hasReturn) fail('لا يمكن إلغاء فاتورة لها مرتجعات', 409);
   if (o.deposit) {
@@ -447,19 +448,94 @@ export async function countStock(ctx, productId, input, opening = false) {
   return { _id: doc._id, number: doc.number };
 }
 
-// نقل سلعة بين مدينتين: تخرج وتدخل بنفس التكلفة، فلا ربح ولا خسارة.
+// نقل سلعة بين مدينتين، على مرحلتين للتتبع:
+// 1) الإرسال: تخرج السلعة من المدينة المرسلة وتبقى «في الطريق»، مع كل معلومات النقل.
+// 2) الاستلام: المدينة المستقبلة تؤكد ما وصل فعلًا. ما نقص أو تكسر يُسجل خسارة بسببه.
+// التكلفة تنتقل كما هي، فلا ربح ولا خسارة إلا في الناقص.
+export const VEHICLES = { car: 'سيارة', van: 'شاحنة صغيرة', truck: 'شاحنة كبيرة', company: 'شركة نقل', other: 'أخرى' };
+const DAY = /^\d{4}-\d{2}-\d{2}$/, WHEN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
+function readTransport(t = {}) {
+  if (!t || typeof t !== 'object') fail('أدخل معلومات النقل');
+  const mode = oneOf(t.mode, Object.keys(VEHICLES), 'وسيلة النقل'), company = mode === 'company';
+  const date = str(t.date, 'تاريخ الإرسال', { max: 10, required: true }), eta = str(t.eta, 'وقت الوصول المتوقع', { max: 16 });
+  if (!DAY.test(date) || isNaN(new Date(date))) fail('تاريخ الإرسال غير صحيح');
+  if (eta && (!WHEN.test(eta) || isNaN(new Date(eta)) || eta.slice(0, 10) < date)) fail('وقت الوصول المتوقع غير صحيح');
+  const phone = (v, label, required) => { const x = str(v, label, { max: 30, required }); if (x && !/^[+\d][\d\s.-]{5,}$/.test(x)) fail(`${label}: رقم غير صحيح`); return x; };
+  return {
+    mode, date, eta,
+    driver: str(t.driver, 'اسم السائق', { max: 80, required: !company }),
+    phone: phone(t.phone, company ? 'هاتف شركة النقل' : 'هاتف السائق', true),
+    plate: str(t.plate, 'رقم تسجيل العربة', { max: 20, required: ['van', 'truck'].includes(mode) }).toUpperCase(),
+    company: str(t.company, 'اسم شركة النقل', { max: 80, required: company }),
+    receipt: str(t.receipt, 'رقم وصل الإرسال', { max: 40, required: company }),
+    packages: int(t.packages ?? 0, 'عدد الطرود', 0, 1e5),
+  };
+}
 export async function transferStock(ctx, input) {
   const from = oneOf(input.from, BRANCH_IDS, 'المدينة المرسلة'), to = oneOf(input.to, BRANCH_IDS, 'المدينة المستقبلة');
   if (from === to) fail('اختر مدينتين مختلفتين');
+  const transport = readTransport(input.transport), cost = int(input.cost ?? 0, 'ثمن النقل');
   const lines = await readLines(ctx, input.lines, () => 0), moves = [];
   for (const l of lines) {
-    const out = await moveStock(ctx, from, l.productId, -l.baseQty), cost = -out.value;
-    moves.push(out, await moveStock(ctx, to, l.productId, l.baseQty, cost));
-    Object.assign(l, { cost, net: cost, total: cost, price: mulDiv(cost, 1000, l.qty) });
+    const out = await moveStock(ctx, from, l.productId, -l.baseQty), c = -out.value;
+    moves.push(out);
+    Object.assign(l, { cost: c, net: c, total: c, price: mulDiv(c, 1000, l.qty) });
   }
-  const doc = await createDoc(ctx, 'stock_transfer', { branch: from, toBranch: to, lines, total: lines.reduce((s, l) => s + l.cost, 0), paid: 0, note: str(input.note, 'الملاحظة', { max: 500 }) });
+  const doc = await createDoc(ctx, 'stock_transfer', { branch: from, toBranch: to, lines, total: lines.reduce((s, l) => s + l.cost, 0), paid: 0, note: str(input.note, 'الملاحظة', { max: 500 }), transport, stage: 'transit' });
   await saveStock(ctx, doc, moves);
-  await audit(ctx, 'نقل سلعة', `${doc.number} — من ${BRANCHES[from]} إلى ${BRANCHES[to]}`);
+  // ثمن النقل مصروف حقيقي على المدينة المرسلة، مرتبط بالإرسالية
+  if (cost) {
+    const e = await expense(ctx, { branch: from, category: 'النقل', amount: cost, account: input.costAccount, note: `نقل ${doc.number} إلى ${BRANCHES[to]}` });
+    await col('docs').updateOne({ _id: doc._id }, { $set: { shipping: { _id: e._id, number: e.number, amount: cost } } }, { session: ctx.session });
+  }
+  await audit(ctx, 'إرسال سلعة', `${doc.number} — من ${BRANCHES[from]} إلى ${BRANCHES[to]} — ${VEHICLES[transport.mode]}`);
+  return { _id: doc._id, number: doc.number };
+}
+async function openTransfer(ctx, id) {
+  const d = await col('docs').findOne({ _id: oid(id), type: 'stock_transfer' }, { session: ctx.session });
+  if (!d) fail('الإرسالية غير موجودة', 404);
+  if (d.status !== 'confirmed') fail('الإرسالية ملغاة', 409);
+  if (d.stage !== 'transit') fail('تم استلام هذه الإرسالية من قبل', 409);
+  return d;
+}
+// الاستلام: المدير أو بائع المدينة المستقبلة
+export async function receiveTransfer(ctx, id, input) {
+  const d = await openTransfer(ctx, id);
+  if (ctx.role !== 'admin' && ctx.branch !== d.toBranch) fail('الاستلام خاص بالمدينة المستقبلة', 403);
+  const got = Array.isArray(input.lines) ? input.lines : [];
+  if (got.length !== d.lines.length) fail('أدخل الكمية المستلمة لكل منتج');
+  const moves = [], short = [];
+  let lost = 0;
+  for (const [i, l] of d.lines.entries()) {
+    const qty = int(got[i]?.qty, `الكمية المستلمة: ${l.name}`, 0, l.qty);
+    if (qty) checkQty(qty, l.unit);
+    const base = qty === l.qty ? l.baseQty : mulDiv(l.baseQty, qty, l.qty), value = qty === l.qty ? l.cost : mulDiv(l.cost, qty, l.qty);
+    if (base) moves.push(await moveStock(ctx, d.toBranch, l.productId, base, value));
+    if (base < l.baseQty) {
+      // الناقص خرج من المرسلة ولم يدخل للمستقبلة: نسجله خسارة باسمه حتى يبقى الجرد صحيحًا
+      const miss = l.baseQty - base;
+      moves.push({ branch: d.branch, productId: l.productId, name: l.name, qty: miss, value: 0 }, { branch: d.branch, productId: l.productId, name: l.name, qty: -miss, value: 0, kind: 'transfer_loss' });
+      lost += l.cost - value;
+      short.push(`${l.name}: ${(l.qty - qty) / 1000} ${l.unit}`);
+    }
+    Object.assign(l, { gotQty: qty });
+  }
+  const note = str(input.note, 'سبب النقص', { max: 500, required: short.length > 0 });
+  const received = { at: ctx.at, user: ctx.user, note, short, lost, condition: oneOf(input.condition ?? 'good', ['good', 'damaged', 'missing'], 'حالة السلعة') };
+  await col('docs').updateOne({ _id: d._id }, { $set: { stage: 'received', lines: d.lines, received, 'r.other': -lost } }, { session: ctx.session });
+  if (moves.length) await col('stockMoves').insertMany(moves.map((m) => ({ ...refOf(d), at: ctx.at, user: ctx.user, ...m })), { session: ctx.session });
+  await audit(ctx, 'استلام سلعة', `${d.number} في ${BRANCHES[d.toBranch]}${short.length ? ` — ناقص: ${short.join('، ')} — ${note}` : ' — كاملة'}`);
+  return { _id: d._id, number: d.number };
+}
+// إلغاء إرسالية في الطريق: ترجع السلعة إلى المدينة المرسلة بنفس التكلفة
+async function cancelTransfer(ctx, d, reason) {
+  if (d.stage !== 'transit') fail('لا يمكن إلغاء إرسالية تم استلامها', 409);
+  const moves = [];
+  for (const l of d.lines) moves.push(await moveStock(ctx, d.branch, l.productId, l.baseQty, l.cost));
+  const doc = await createDoc(ctx, 'cancel', { branch: d.branch, ref: { _id: d._id, number: d.number }, origType: d.type, total: d.total, paid: 0, note: reason });
+  await col('docs').updateOne({ _id: d._id }, { $set: { status: 'cancelled', cancelledBy: { _id: doc._id, number: doc.number, reason, user: ctx.user, at: ctx.at } } }, { session: ctx.session });
+  await saveStock(ctx, doc, moves);
+  await audit(ctx, 'إلغاء', `${d.number} بواسطة ${doc.number} — السبب: ${reason}`);
   return { _id: doc._id, number: doc.number };
 }
 
