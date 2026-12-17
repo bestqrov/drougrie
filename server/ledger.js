@@ -67,7 +67,7 @@ const saveStock = (ctx, doc, moves) => moves.length && col('stockMoves').insertM
 async function moveCash(ctx, doc, account, amount) {
   if (!amount) return;
   const a = await col('accounts').findOneAndUpdate({ _id: `${doc.branch}:${account}` }, { $inc: { balance: amount } }, { returnDocument: 'after', session: ctx.session });
-  if (account === 'cash' && amount < 0 && a.balance < 0) fail(`رصيد صندوق ${BRANCHES[doc.branch]} غير كافٍ (المتوفر ${dh(a.balance - amount)} درهم)`, 409);
+  if (amount < 0 && a.balance < 0) fail(account === 'cash' ? `رصيد صندوق ${BRANCHES[doc.branch]} غير كافٍ (المتوفر ${dh(a.balance - amount)} درهم)` : `رصيد البنك في ${BRANCHES[doc.branch]} غير كافٍ (المتوفر ${dh(a.balance - amount)} درهم)`, 409);
   await col('cashMoves').insertOne({ account, amount, after: a.balance, note: doc.note || doc.category || doc.party?.name || '', ...refOf(doc) }, { session: ctx.session });
 }
 // amount موجب = زيادة الدين (على الزبون لنا، أو علينا للمورد)

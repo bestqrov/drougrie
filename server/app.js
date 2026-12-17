@@ -2,9 +2,10 @@ import express from 'express';
 import helmet from 'helmet';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { col, transact, COLLECTIONS } from './db.js';
+import { col, transact } from './db.js';
 import * as L from './ledger.js';
 import * as A from './auth.js';
+import * as M from './mail.js';
 import { AppError, fail, int, str, oid, oneOf, TZ, stockOf, canInvoice, yearOf, BRANCHES, BRANCH_IDS } from './util.js';
 
 const body = (req) => (req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {});
@@ -84,8 +85,8 @@ export function createApp() {
     res.json({ ok: true });
   });
   api.post('/login', async (req, res) => {
-    const b = body(req), lim = A.limitLogin(req);
-    const u = await col('users').findOne({ username: String(b.username ?? '').trim().toLowerCase(), active: true });
+    const b = body(req), username = String(b.username ?? '').trim().toLowerCase().slice(0, 40), lim = A.limitLogin(req, username);
+    const u = await col('users').findOne({ username, active: true });
     if (!(await A.checkPassword(b.password, u?.pass))) { lim.bad(); fail('اسم المستخدم أو كلمة السر غير صحيحة', 401); }
     lim.good();
     await A.startSession(res, u._id);
@@ -100,9 +101,17 @@ export function createApp() {
     if (!d) fail('الفاتورة غير موجودة', 404);
     res.json({
       branches: BRANCHES,
-      shop: pick(await col('settings').findOne({ _id: 'shop' }), ['name', 'phone', 'address', 'ice', 'taxId', 'rc', 'patente', 'footer']),
+      shop: pick(await col('settings').findOne({ _id: 'shop' }), ['name', 'logo', 'phone', 'address', 'ice', 'taxId', 'rc', 'patente', 'footer']),
       doc: { ...pick(d, ['type', 'number', 'status', 'at', 'subtotal', 'discount', 'total', 'paid', 'account', 'branch', 'year', 'ht', 'rate', 'tva', 'due', 'withTva', 'advance']), sales: d.sales?.map((s) => pick(s, ['number', 'at'])), party: d.party && pick(d.party, ['name', 'ice', 'address']), user: {}, lines: d.lines.map((l) => pick(l, ['bl', 'ref', 'name', 'unit', 'qty', 'price', 'total'])) },
     });
+  });
+
+  // الشعار عام: يظهر في الفاتورة التي تُرسل للزبون
+  api.get('/logo', async (_req, res) => {
+    const f = await col('files').findOne({ _id: 'logo' });
+    if (!f) fail('لا يوجد شعار', 404);
+    const [, type, data] = f.image.match(/^data:(image\/[\w+]+);base64,(.*)$/);
+    res.type(type).set('Cache-Control', 'public, max-age=31536000, immutable').send(Buffer.from(data, 'base64'));
   });
 
   api.use(A.needUser, (req, _res, next) => {
@@ -110,6 +119,20 @@ export function createApp() {
     req.branch = isAdmin(req) ? (BRANCH_IDS.includes(asked) ? asked : null) : req.user.branch;
     if (!isAdmin(req) && !BRANCH_IDS.includes(req.branch)) return next(new AppError('حسابك غير مرتبط بأي مدينة. اطلب من المدير تحديدها.', 403));
     next();
+  });
+  // كل مستخدم يغير كلمة سره بنفسه، بعد إدخال الحالية. تُغلق جلساته الأخرى.
+  api.post('/password', async (req, res) => {
+    const b = body(req), lim = A.limitLogin(req, `pw:${req.user._id}`);
+    const { pass } = await col('users').findOne({ _id: req.user._id });
+    if (!(await A.checkPassword(b.current, pass))) { lim.bad(); fail('كلمة السر الحالية غير صحيحة', 403); }
+    const next = await A.hashPassword(b.password);
+    await transact(req.user, null, async (c) => {
+      await col('users').updateOne({ _id: req.user._id }, { $set: { pass: next } }, { session: c.session });
+      await col('sessions').deleteMany({ userId: req.user._id }, { session: c.session });
+      await L.audit(c, 'تغيير كلمة السر', req.user.name);
+    });
+    await A.startSession(res, req.user._id);
+    res.json({ ok: true });
   });
   const op = (fn) => async (req, res) => res.json(await transact({ ...req.user, branch: req.branch }, req.get('Idempotency-Key')?.slice(0, 80), (ctx) => { const b = body(req); if (b.pay && typeof b.pay === 'object') ctx.pay = b.pay; return fn(ctx, b, req); }));
   const admin = A.needAdmin;
@@ -313,10 +336,36 @@ export function createApp() {
     const rows = await col('audit').find().sort({ at: -1, _id: -1 }).skip(skip(req.query)).limit(51).toArray();
     res.json({ rows: rows.slice(0, 50), more: rows.length > 50 });
   });
+  api.put('/logo', admin, async (req, res) => {
+    const image = body(req).image;
+    if (image !== null && (typeof image !== 'string' || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(image) || image.length > 400_000)) fail('الصورة غير صالحة أو كبيرة جدًا');
+    await transact(req.user, null, async (c) => {
+      const o = { session: c.session };
+      if (image) await col('files').updateOne({ _id: 'logo' }, { $set: { image } }, { ...o, upsert: true });
+      else await col('files').deleteOne({ _id: 'logo' }, o);
+      await col('settings').updateOne({ _id: 'shop' }, image ? { $set: { logo: String(Date.now()) } } : { $unset: { logo: '' } }, o);
+      await L.audit(c, image ? 'تغيير الشعار' : 'حذف الشعار', '');
+    });
+    res.json({ ok: true });
+  });
+  // النسخة الاحتياطية: تُحفظ في حاسوب المدير. نسجل تاريخها لنذكّره إذا طال الوقت.
   api.get('/backup', admin, async (_q, res) => {
-    const out = { exportedAt: new Date() };
-    for (const c of COLLECTIONS) out[c] = await col(c).find({}, c === 'users' ? { projection: { pass: 0 } } : {}).toArray();
-    res.attachment(`droguerie-${new Date().toISOString().slice(0, 10)}.json`).json(out);
+    const out = await M.backupData();
+    await col('settings').updateOne({ _id: 'shop' }, { $set: { lastBackup: out.exportedAt } });
+    res.attachment(M.backupName(out.exportedAt)).json(out);
+  });
+  // ونسخة يومية من الخادم بالبريد. كلمة السر لا تخرج أبدًا من الخادم.
+  api.get('/mail-backup', admin, async (_q, res) => res.json(await M.mailStatus()));
+  api.put('/mail-backup', admin, async (req, res) => {
+    await M.saveMail(body(req));
+    await transact(req.user, null, (c) => L.audit(c, 'إعداد النسخ بالبريد', String(body(req).user ?? '')));
+    res.json({ ok: true });
+  });
+  api.post('/mail-backup/send', admin, async (_q, res) => res.json(await M.mailBackup()));
+  api.delete('/mail-backup', admin, async (req, res) => {
+    await M.removeMail();
+    await transact(req.user, null, (c) => L.audit(c, 'إيقاف النسخ بالبريد', ''));
+    res.json({ ok: true });
   });
   api.use((_q, _r, next) => next(new AppError('غير موجود', 404)));
 

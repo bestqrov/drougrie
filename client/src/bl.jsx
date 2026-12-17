@@ -1,10 +1,10 @@
-import { date, dateTime, dmy, money, num } from './lib.jsx';
+import { date, dateTime, dmy, Mark, money, num } from './lib.jsx';
 import { dirhams } from './words.js';
 
 const UNIT = { 'حبة': '', 'متر': 'm', 'كيلو': 'kg', 'لتر': 'L', 'صندوق': 'caisse', 'كيس': 'sac', 'علبة': 'boîte', 'لفة': 'rouleau' };
 const CITY = { marrakech: 'Marrakech', agadir: 'Agadir' };
 
-const From = ({ doc, shop }) => <div className="from"><i>{(shop.name || '?').replace(/^ال/, '')[0]}</i><div><b dir="auto">{shop.name}</b>{shop.address && <span dir="auto">{shop.address}</span>}<span>{[CITY[doc.branch], shop.phone && `Tél : ${shop.phone}`].filter(Boolean).join(' · ')}</span>{shop.ice && <span>ICE : {shop.ice}</span>}</div></div>;
+const From = ({ doc, shop }) => <div className="from"><Mark shop={shop} /><div><b dir="auto">{shop.name}</b>{shop.address && <span dir="auto">{shop.address}</span>}<span>{[CITY[doc.branch], shop.phone && `Tél : ${shop.phone}`].filter(Boolean).join(' · ')}</span>{shop.ice && <span>ICE : {shop.ice}</span>}</div></div>;
 
 const KIND = { sale: ['Bon de livraison', 'le présent BL'], quote: ['Devis', 'le présent devis'], order: ['Bon de commande', 'le présent bon de commande'] };
 

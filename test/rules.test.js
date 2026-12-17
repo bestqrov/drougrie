@@ -439,3 +439,84 @@ test('الأداء البنكي: رقم الشيك أو الوصل وصورته'
   const ch = ok(await seller('POST', '/payments', { kind: 'customer', partyId: c, amount: 100, account: 'cash', pay: { method: 'cheque', ref: 'X' } }));
   assert.equal(ok(await seller('GET', `/docs/${ch._id}`)).pay, undefined);
 });
+
+test('كل مستخدم يغير كلمة سره بنفسه، والجلسات الأخرى تُغلق', async () => {
+  ok(await admin('POST', '/users', { name: 'بائع2', username: 'pwuser', password: 'oldpass11', role: 'seller', branch: 'agadir' }));
+  const a = client('agadir'), b = client('agadir');
+  ok(await a('POST', '/login', { username: 'pwuser', password: 'oldpass11' }));
+  ok(await b('POST', '/login', { username: 'pwuser', password: 'oldpass11' }));
+  bad(await a('POST', '/password', { current: 'wrong', password: 'newpass22' }), 403);
+  bad(await a('POST', '/password', { current: 'oldpass11', password: 'short' }), 400);
+  ok(await a('POST', '/password', { current: 'oldpass11', password: 'newpass22' }));
+  ok(await a('GET', '/dashboard'));
+  bad(await b('GET', '/dashboard'), 401);
+  bad(await client()('POST', '/login', { username: 'pwuser', password: 'oldpass11' }), 401);
+  ok(await client()('POST', '/login', { username: 'pwuser', password: 'newpass22' }));
+  bad(await client()('POST', '/password', { current: 'x', password: 'newpass33' }), 401);
+});
+
+test('البنك لا ينزل تحت الصفر', async () => {
+  const { bank } = ok(await admin('GET', '/cash?account=bank'));
+  bad(await admin('POST', '/expenses', { amount: bank + 1, category: 'أخرى', account: 'bank' }), 409);
+  bad(await admin('POST', '/cash/move', { type: 'transfer', amount: bank + 1, account: 'bank' }), 409);
+});
+
+test('محاولات الدخول محدودة أيضًا لكل اسم مستخدم', async () => {
+  const { limitLogin } = await import('../server/auth.js');
+  for (let i = 0; i < 10; i++) limitLogin({ ip: `10.0.0.${i}` }, 'target').bad();
+  assert.throws(() => limitLogin({ ip: '10.9.9.9' }, 'target'), { status: 429 });
+  assert.doesNotThrow(() => limitLogin({ ip: '10.9.9.9' }, 'other'));
+});
+
+test('الشعار: المدير وحده يرفعه، ويظهر في الفاتورة العامة', async () => {
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  bad(await seller('PUT', '/logo', { image: png }), 403);
+  bad(await admin('PUT', '/logo', { image: 'data:text/html;base64,AAAA' }), 400);
+  ok(await admin('PUT', '/logo', { image: png }));
+  const { shop } = ok(await admin('GET', '/me'));
+  assert.ok(shop.logo);
+  const r = await fetch(`${base}/logo`);
+  assert.equal(r.headers.get('content-type'), 'image/png');
+  ok(await admin('PUT', '/logo', { image: null }));
+  assert.equal((await fetch(`${base}/logo`)).status, 404);
+});
+
+
+test('النسخة اليومية بالبريد: كلمة السر لا تخرج، والملف يصل مضغوطًا', async () => {
+  const net = await import('node:net'), { gunzipSync } = await import('node:zlib');
+  let got = '', auth = '';
+  const smtp = net.createServer((s) => {
+    let data = false, buf = '';
+    s.write('220 hi\r\n');
+    s.on('data', (d) => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf('\r\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 2);
+        if (data) { if (line === '.') { data = false; s.write('250 ok\r\n'); } else got += `${line}\n`; continue; }
+        if (line.startsWith('AUTH')) { auth = line; s.write(Buffer.from(line.slice(11), 'base64').toString().endsWith('abcdabcdabcdabcd') ? '235 ok\r\n' : '535 bad\r\n'); }
+        else if (line === 'DATA') { data = true; s.write('354 go\r\n'); }
+        else if (line === 'QUIT') { s.end('221 bye\r\n'); }
+        else s.write('250 ok\r\n');
+      }
+    });
+  }).listen(0);
+  Object.assign(process.env, { SMTP_HOST: '127.0.0.1', SMTP_PORT: String(smtp.address().port), SMTP_INSECURE: '1' });
+  try {
+    bad(await seller('GET', '/mail-backup'), 403);
+    bad(await admin('POST', '/mail-backup/send', {}), 409);
+    bad(await admin('PUT', '/mail-backup', { user: 'boss@gmail.com', pass: '123' }), 400);
+    ok(await admin('PUT', '/mail-backup', { user: 'Boss@gmail.com', pass: 'abcd abcd abcd abcd', to: 'a@x.ma, b@x.ma' }));
+    const st = ok(await admin('GET', '/mail-backup'));
+    assert.deepEqual([st.configured, st.user, st.to, 'pass' in st], [true, 'boss@gmail.com', ['a@x.ma', 'b@x.ma'], false]);
+    assert.ok(!JSON.stringify(ok(await admin('GET', '/backup'))).includes('abcdabcd'));
+    const last = ok(await admin('POST', '/mail-backup/send', {}));
+    assert.ok(last.attached && auth.startsWith('AUTH PLAIN'));
+    const part = got.split(/--b[0-9a-f]+/)[2], file = part.split('\n\n')[1].replace(/\s/g, '');
+    assert.ok(Array.isArray(JSON.parse(gunzipSync(Buffer.from(file, 'base64'))).products));
+    ok(await admin('PUT', '/mail-backup', { user: 'boss@gmail.com', pass: 'wxyzwxyzwxyzwxyz' }));
+    bad(await admin('POST', '/mail-backup/send', {}), 502);
+    assert.ok(ok(await admin('GET', '/mail-backup')).error);
+    ok(await admin('DELETE', '/mail-backup'));
+  } finally { smtp.close(); for (const k of ['SMTP_HOST', 'SMTP_PORT', 'SMTP_INSECURE']) delete process.env[k]; }
+});

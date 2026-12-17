@@ -126,6 +126,8 @@ const P = {
 };
 export const Icon = ({ n }) => <svg className={`ico i-${n}`} viewBox="0 0 24 24" aria-hidden="true"><path d={P[n]} /></svg>;
 
+// شعار المحل، أو أول حرف من اسمه إذا لم يُرفع شعار
+export const Mark = ({ shop }) => (shop.logo ? <img className="mark" src={`/api/logo?v=${shop.logo}`} alt="" /> : <i>{(shop.name || '?').replace(/^ال/, '')[0]}</i>);
 export function Modal({ title, onClose, children, wide }) {
   const ref = useRef();
   useEffect(() => { const d = ref.current; d.showModal(); const first = d.querySelector('form input:not([type=checkbox]), form select');

@@ -1,7 +1,8 @@
-import { Fragment, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { api, useApp, useLoad, useSubmit, Money, Qty, Icon, Modal, Field, NumInput, Select, Account, Choice, City, CityGate, Page, State, Period, range, cents, milli, plain, date, dateTime, money, More, TYPE, UNITS, CATEGORIES } from './lib.jsx';
 import { tr } from './i18n/lang.js';
 import { print } from './docs.jsx';
+import { canPickFolder, forgetFolder, getFolder, isStale, pickFolder, saveBackup } from './backup.js';
 import { Donut, Gauge, Ring, Trend, ratio, series } from './charts.jsx';
 
 // ---------- لوحة القيادة: إحصائيات المحل كله ----------
@@ -220,12 +221,92 @@ export function Settings() {
   const [tab, setTab] = useState('shop');
   return <Page title="الإعدادات" sub="معلومات المحل والمستخدمون وسجل العمليات" actions={<div className="seg">{[['shop', 'المحل'], ['users', 'المستخدمون'], ['audit', 'سجل العمليات']].map(([k, t]) => <button key={k} aria-pressed={tab === k} onClick={() => setTab(k)}>{t}</button>)}</div>}>{tab === 'shop' ? <Shop /> : tab === 'users' ? <Users /> : <Audit />}</Page>;
 }
+// بطاقة إعدادات بلون وأيقونة خاصين بها
+const Box = ({ color, icon, title, sub, children, as: Tag = 'section', ...p }) => <Tag className={`set-card c-${color}`} {...p}><header><span className="set-ico"><Icon n={icon} /></span><div><h2>{title}</h2>{sub && <p>{sub}</p>}</div></header><div className="set-body">{children}</div></Tag>;
+
+// تصغير الصورة في المتصفح قبل الإرسال: الشعار لا يحتاج أكثر من 400 بكسل
+const shrink = (file) => new Promise((ok, no) => {
+  const img = new Image(), url = URL.createObjectURL(file);
+  img.onload = () => { const k = Math.min(1, 400 / Math.max(img.width, img.height)), c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url); ok(c.toDataURL('image/webp', 0.9)); };
+  img.onerror = () => { URL.revokeObjectURL(url); no(new Error('الصورة غير صالحة أو كبيرة جدًا')); };
+  img.src = url;
+});
+function Logo() {
+  const { shop, reloadMe, toast } = useApp(), [busy, setBusy] = useState(false);
+  const send = async (image) => { setBusy(true); try { await api('/logo', { method: 'PUT', body: { image } }); toast(image ? 'تم تغيير الشعار' : 'تم حذف الشعار'); reloadMe(); } catch (e) { toast(e.message, true); } setBusy(false); };
+  const pick = async (e) => { const file = e.target.files[0]; e.target.value = ''; if (file) try { await send(await shrink(file)); } catch (x) { toast(x.message, true); } };
+  return <div className="logo-box">
+    <div className="logo-prev">{shop.logo ? <img src={`/api/logo?v=${shop.logo}`} alt="الشعار" /> : <i>{shop.name.replace(/^ال/, '')[0]}</i>}</div>
+    <div><b>شعار المحل</b><p className="muted">يظهر في القائمة وفي البونات والفواتير. PNG أو JPG، ويُفضل مربعًا بخلفية بيضاء أو شفافة.</p>
+      <div className="row"><label className={`btn primary ${busy ? 'off' : ''}`}><Icon n="plus" />{shop.logo ? 'تغيير الشعار' : 'رفع شعار'}<input type="file" accept="image/png,image/jpeg,image/webp" hidden disabled={busy} onChange={pick} /></label>{shop.logo && <button type="button" className="danger" disabled={busy} onClick={() => send(null)}>حذف</button>}</div></div>
+  </div>;
+}
+// النسخة الاحتياطية في حاسوب المدير: مجلد يختاره مرة واحدة، أو تحميل عادي
+function Backup() {
+  const { shop, reloadMe, toast } = useApp(), [dir, setDir] = useState(null), [busy, setBusy] = useState(false);
+  useEffect(() => { if (canPickFolder) getFolder().then(setDir); }, []);
+  const run = async (fn) => { setBusy(true); try { await fn(); } catch (e) { if (e.name !== 'AbortError') toast(e.message, true); } setBusy(false); };
+  const now = () => run(async () => { const r = await saveBackup(); toast(r === 'folder' ? `تم حفظ النسخة في المجلد ${dir?.name ?? ''}` : 'تم تحميل النسخة'); reloadMe(); });
+  const choose = () => run(async () => { const d = await pickFolder(); setDir(d); await saveBackup(); toast(`تم حفظ النسخة في المجلد ${d.name}`); reloadMe(); });
+  const forget = () => run(async () => { await forgetFolder(); setDir(null); });
+  const old = isStale(shop.lastBackup, 3);
+  return <div className="drive">
+    <p className={`drive-on ${old ? 'late' : ''}`}><Icon n={old ? 'bell' : 'shield'} /><span>{shop.lastBackup ? <>آخر نسخة: <bdi dir="ltr">{dateTime(shop.lastBackup)}</bdi></> : 'لم تُحفظ أي نسخة بعد.'}</span></p>
+    {canPickFolder ? (dir
+      ? <p className="muted">النسخ تُحفظ في المجلد <b dir="auto">{dir.name}</b> في هذا الحاسوب، تلقائيًا مرة في اليوم عند فتح التطبيق. <button type="button" className="quiet" disabled={busy} onClick={choose}>تغيير المجلد</button> <button type="button" className="quiet" disabled={busy} onClick={forget}>إيقاف</button></p>
+      : <><p className="muted">اختر مجلدًا في هذا الحاسوب، والأفضل داخل Google Drive for Desktop، وستُحفظ فيه نسخة تلقائيًا مرة في اليوم عند فتح التطبيق.</p><button type="button" className="drive-btn btn" disabled={busy} onClick={choose}><Icon n="plus" />اختيار مجلد للنسخ التلقائي</button></>)
+      : <p className="muted">احفظ النسخة واحتفظ بها خارج هذا الجهاز (مفتاح USB أو بريدك الإلكتروني). سيذكّرك التطبيق إذا مرت 3 أيام بدون نسخة.</p>}
+    <div className="row"><button type="button" className="primary" disabled={busy} onClick={now}><Icon n="shield" />نسخة الآن</button></div>
+  </div>;
+}
+
+// النسخة اليومية من الخادم إلى بريد المدير (Gmail + App password)
+function MailBackup() {
+  const q = useLoad('/mail-backup'), [f, set] = useState(null), [submit, busy] = useSubmit(), m = q.data;
+  const edit = () => set({ user: m.user, pass: '', to: m.to.filter((t) => t !== m.user).join(', ') });
+  const save = async (e) => { e.preventDefault(); if (await submit('/mail-backup', f, { method: 'PUT', ok: 'تم الحفظ' })) { set(null); q.reload(); } };
+  const send = async () => { await submit('/mail-backup/send', {}, { ok: 'تم إرسال النسخة بالبريد' }); q.reload(); };
+  const stop = async () => { if (confirm(tr('إيقاف إرسال النسخ بالبريد؟')) && await submit('/mail-backup', null, { method: 'DELETE', ok: 'تم الإيقاف' })) q.reload(); };
+  return <div className="mail-box"><h3><Icon n="wallet" />نسخة يومية بالبريد الإلكتروني</h3><State q={q}>{m && (f
+    ? <form className="drive" onSubmit={save}>
+      <Field icon="user" label="بريد Gmail" hint="الذي تُرسل منه النسخ"><input type="email" dir="ltr" required autoComplete="off" value={f.user} onChange={(e) => set({ ...f, user: e.target.value })} /></Field>
+      <Field icon="lock" label="كلمة سر التطبيق" hint={m.configured ? 'اتركها فارغة للإبقاء على الحالية' : '16 حرفًا من Google'}><input type="password" dir="ltr" autoComplete="new-password" required={!m.configured} value={f.pass} onChange={(e) => set({ ...f, pass: e.target.value })} /></Field>
+      <Field icon="user" label="بريد إضافي" hint="اختياري، مفصول بفاصلة"><input dir="ltr" value={f.to} onChange={(e) => set({ ...f, to: e.target.value })} /></Field>
+      <details className="more"><summary>كيف أحصل على كلمة سر التطبيق؟</summary><ol className="steps"><li>فعّل «التحقق بخطوتين» في حساب Google.</li><li>افتح <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noreferrer" dir="ltr">myaccount.google.com/apppasswords</a></li><li>اكتب اسمًا (مثلًا Droguerie) واضغط «Créer».</li><li>انسخ الحروف الـ16 هنا.</li></ol></details>
+      <div className="row"><button className="primary" disabled={busy}>حفظ</button><button type="button" className="quiet" onClick={() => set(null)}>إلغاء</button></div></form>
+    : !m.configured ? <><p className="muted">الخادم يرسل نسخة كاملة كل يوم إلى بريدك، حتى لو كان الحاسوب مطفأ.</p><button type="button" className="drive-btn btn" onClick={edit}><Icon n="plus" />إعداد البريد</button></>
+    : <><p className={`drive-on ${m.error ? 'late' : ''}`}><Icon n={m.error ? 'bell' : 'shield'} /><span>تُرسل كل يوم إلى <b dir="ltr">{m.to.join(', ')}</b></span></p>
+      {m.last ? <p className="muted">آخر إرسال: <bdi dir="ltr">{dateTime(m.last.at)}</bdi>{!m.last.attached && ' — الملف كبير جدًا للبريد'}</p> : <p className="muted">لم تُرسل أي نسخة بعد.</p>}
+      {m.error && <p className="tag red block">فشل آخر إرسال: <bdi dir="ltr">{dateTime(m.error.at)}</bdi>. تحقق من كلمة سر التطبيق.</p>}
+      <div className="row"><button type="button" className="primary" disabled={busy} onClick={send}><Icon n="shield" />إرسال الآن</button><button type="button" disabled={busy} onClick={edit}>تعديل</button><button type="button" className="quiet" disabled={busy} onClick={stop}>إيقاف</button></div></>)}</State></div>;
+}
+
+// أول مرة يفتح المدير التطبيق في Chrome على الحاسوب: نشرح له ربط مجلد Google Drive
+export function DriveSetup({ onClose }) {
+  const { toast, reloadMe } = useApp(), [busy, setBusy] = useState(false);
+  const later = () => { try { localStorage.setItem('driveSetupLater', String(Date.now())); } catch { /* التخزين معطل */ } onClose(); };
+  const choose = async () => { setBusy(true); try { const d = await pickFolder(); await saveBackup(); toast(`تم حفظ النسخة في المجلد ${d.name}`); reloadMe(); onClose(); } catch (e) { if (e.name !== 'AbortError') toast(e.message, true); } setBusy(false); };
+  return <Modal title="احمِ بياناتك في Google Drive" onClose={later}><div className="drive setup">
+    <p>مرة واحدة فقط: بعدها تُحفظ نسخة من كل بيانات المحل في Google Drive الخاص بك، كل يوم عند فتح التطبيق.</p>
+    <ol className="steps"><li>حمّل وثبّت <a href="https://www.google.com/drive/download/" target="_blank" rel="noreferrer">Google Drive for Desktop</a> على هذا الحاسوب.</li><li>ادخل إليه بحساب Gmail الخاص بك.</li><li>اضغط «اختيار المجلد» أسفله، ثم اختر <b dir="ltr">Google Drive › My Drive</b> (أو أنشئ داخله مجلدًا باسم Droguerie).</li></ol>
+    <div className="row"><button type="button" className="primary" disabled={busy} onClick={choose}><Icon n="plus" />اختيار المجلد</button><button type="button" className="quiet" onClick={later}>لاحقًا</button></div>
+  </div></Modal>;
+}
+
 function Shop() {
   const { shop, reloadMe } = useApp(), [f, set] = useState({ ...shop, maxDiscount: String(shop.maxDiscount) }), [submit, busy] = useSubmit();
   const inp = (k, p) => <input value={f[k] ?? ''} onChange={(e) => set({ ...f, [k]: e.target.value })} {...p} />;
-  return <div className="cols"><form className="card" onSubmit={async (e) => { e.preventDefault(); if (await submit('/settings', { ...f, maxDiscount: parseInt(f.maxDiscount) || 0 }, { method: 'PUT', ok: 'تم الحفظ' })) reloadMe(); }}><h2>معلومات الفاتورة</h2>
-    <Field icon="house" label="اسم المحل">{inp('name', { required: true })}</Field><div className="two"><Field icon="phone" label="الهاتف">{inp('phone', { dir: 'ltr' })}</Field><Field icon="id" label="ICE">{inp('ice', { dir: 'ltr' })}</Field></div><Field icon="map" label="العنوان">{inp('address')}</Field><div className="two"><Field icon="id" label="IF" hint="التعريف الضريبي">{inp('taxId', { dir: 'ltr' })}</Field><Field icon="id" label="RC" hint="السجل التجاري">{inp('rc', { dir: 'ltr' })}</Field></div><Field icon="id" label="Patente" hint="الضريبة المهنية">{inp('patente', { dir: 'ltr' })}</Field><Field icon="edit" label="نص أسفل البون">{inp('footer')}</Field><Field icon="percent" label="أقصى تخفيض للبائع (%)"><NumInput value={f.maxDiscount} onChange={(v) => set({ ...f, maxDiscount: v })} /></Field><button className="primary" disabled={busy}>حفظ</button></form>
-    <section className="card"><h2>نسخة احتياطية</h2><p>ملف فيه كل البيانات ما عدا كلمات السر. حمّله بانتظام واحفظه خارج هذا الجهاز.</p><a className="btn" href="/api/backup" download>تحميل النسخة</a></section></div>;
+  const save = async (e) => { e.preventDefault(); if (await submit('/settings', { ...f, maxDiscount: parseInt(f.maxDiscount) || 0 }, { method: 'PUT', ok: 'تم الحفظ' })) reloadMe(); };
+  return <div className="settings">
+    <Box color="blue" icon="house" title="هوية المحل" sub="الاسم والشعار كما يظهران للزبائن"><Logo /><Field icon="house" label="اسم المحل">{inp('name', { required: true, form: 'shop-form' })}</Field></Box>
+    <form id="shop-form" className="settings-form" onSubmit={save}>
+      <Box color="teal" icon="phone" title="الاتصال" sub="يُطبع في رأس كل بون وفاتورة"><div className="two"><Field icon="phone" label="الهاتف">{inp('phone', { dir: 'ltr' })}</Field><Field icon="map" label="العنوان">{inp('address')}</Field></div><Field icon="edit" label="نص أسفل البون">{inp('footer')}</Field></Box>
+      <Box color="violet" icon="id" title="المعلومات القانونية" sub="إجبارية في الفواتير"><div className="two"><Field icon="id" label="ICE">{inp('ice', { dir: 'ltr' })}</Field><Field icon="id" label="IF" hint="التعريف الضريبي">{inp('taxId', { dir: 'ltr' })}</Field><Field icon="id" label="RC" hint="السجل التجاري">{inp('rc', { dir: 'ltr' })}</Field><Field icon="id" label="Patente" hint="الضريبة المهنية">{inp('patente', { dir: 'ltr' })}</Field></div></Box>
+      <Box color="amber" icon="percent" title="قواعد البيع" sub="حدود البائعين"><Field icon="percent" label="أقصى تخفيض للبائع (%)"><NumInput value={f.maxDiscount} onChange={(v) => set({ ...f, maxDiscount: v })} /></Field></Box>
+      <div className="save-bar"><button className="primary big" disabled={busy}>حفظ المعلومات</button></div>
+    </form>
+    <Box color="green" icon="shield" title="النسخ الاحتياطي" sub="كل البيانات ما عدا كلمات السر"><Backup /><MailBackup /></Box>
+  </div>;
 }
 function Users() {
   const q = useLoad('/users'), { toast, user, reloadMe, branches } = useApp(), [f, set] = useState(null), [busy, setBusy] = useState(false);
