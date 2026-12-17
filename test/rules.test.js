@@ -636,3 +636,11 @@ test('الشركاء: كل شريك يكتب في مدينته، ويقرأ ال
   const boss = ok(await pa('GET', '/users')).find((u) => u.username === 'boss');
   bad(await pa('PUT', `/users/${boss._id}`, { name: 'x', role: 'seller', branch: 'agadir' }), 403);
 });
+
+test('المدير يغير اسم الدخول لمستخدم، والاسم القديم لم يعد يعمل', async () => {
+  const u = ok(await admin('POST', '/users', { name: 'بائع', username: 'old.name', password: 'password9', role: 'seller', branch: 'marrakech' }));
+  ok(await admin('PUT', `/users/${u._id}`, { name: 'بائع', username: 'New.Name', role: 'seller', branch: 'marrakech', active: true }));
+  bad(await client('marrakech')('POST', '/login', { username: 'old.name', password: 'password9' }), 401);
+  ok(await client('marrakech')('POST', '/login', { username: 'new.name', password: 'password9' }));
+  bad(await admin('PUT', `/users/${u._id}`, { name: 'بائع', username: 'boss', role: 'seller', branch: 'marrakech', active: true }), 409);
+});

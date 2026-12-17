@@ -356,6 +356,7 @@ export function createApp() {
     const b = body(req), _id = oid(req.params.id);
     const set = { name: str(b.name, 'الاسم', { required: true, max: 80 }), role: oneOf(b.role, ['admin', 'seller'], 'الصلاحية'), active: b.active !== false };
     set.branch = branchFor(b, set.role);
+    if (b.username !== undefined) set.username = str(b.username, 'اسم المستخدم', { required: true, max: 40 }).toLowerCase();
     canManage(req, set.branch);
     const before = await col('users').findOne({ _id }, { projection: { branch: 1 } });
     if (before) canManage(req, before.branch);
@@ -365,7 +366,7 @@ export function createApp() {
       const old = await col('users').findOneAndUpdate({ _id }, { $set: pass ? { ...set, pass } : set }, { session: c.session, projection: { pass: 0 } });
       if (!old) fail('المستخدم غير موجود', 404);
       if (pass || !set.active) await col('sessions').deleteMany({ userId: _id }, { session: c.session });
-      await L.audit(c, pass ? 'تعديل مستخدم وكلمة السر' : 'تعديل مستخدم', set.name, pick(old, ['name', 'role', 'branch', 'active']), set);
+      await L.audit(c, pass ? 'تعديل مستخدم وكلمة السر' : 'تعديل مستخدم', set.name, pick(old, ['name', 'username', 'role', 'branch', 'active']), set);
     });
     res.json({ ok: true });
   });
